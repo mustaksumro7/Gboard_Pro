@@ -70,7 +70,10 @@ public final class GboardClipboardSyncRuntime {
             if (ctxField != null) {
                 Object value = ctxField.get(handler);
                 if (value instanceof Context) {
-                    GboardRamblerVerbatimAccessPointRuntime.syncAccessPoint((Context) value);
+                    Context ctx = (Context) value;
+                    GboardRamblerVerbatimAccessPointRuntime.syncAccessPoint(ctx);
+                    com.smartworldarafath.gboardpro.extension.qrscanner.GboardQrScannerAccessPointRuntime.syncAccessPoint(ctx);
+                    com.smartworldarafath.gboardpro.extension.qrscanner.GboardQrScannerRuntime.onInputViewStarted(ctx);
                 }
             }
         } catch (Throwable ignored) {

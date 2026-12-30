@@ -1,0 +1,107 @@
+package com.smartworldarafath.gboardpro.extension.qrscanner;
+
+import android.view.inputmethod.EditorInfo;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+
+import java.nio.ByteBuffer;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+public class GboardQrScannerRuntimeTest {
+
+    @Before
+    public void setUp() {
+        GboardQrScannerRuntime.clearPendingScanForTests();
+        GboardQrScannerSettings.resetForTests();
+    }
+
+    @After
+    public void tearDown() {
+        GboardQrScannerRuntime.clearPendingScanForTests();
+        GboardQrScannerSettings.resetForTests();
+    }
+
+    @Test
+    public void pendingScanIsConsumedOnce() {
+        GboardQrScannerRuntime.enqueuePendingScan("https://example.com", true, 1000L);
+        assertTrue(GboardQrScannerRuntime.hasPendingScanForTests());
+
+        GboardQrScannerRuntime.PendingScan first = GboardQrScannerRuntime.takePendingScan(2000L);
+        assertNotNull(first);
+        assertEquals("https://example.com", first.text);
+        assertTrue(first.autoEnter);
+        assertFalse(GboardQrScannerRuntime.hasPendingScanForTests());
+
+        assertNull(GboardQrScannerRuntime.takePendingScan(2001L));
+    }
+
+    @Test
+    public void pendingScanExpiresAfterTtl() {
+        GboardQrScannerRuntime.enqueuePendingScan("STALE", true, 1000L);
+        assertNull(GboardQrScannerRuntime.takePendingScan(
+                1000L + GboardQrScannerRuntime.PENDING_SCAN_TTL_MS + 1L));
+        assertFalse(GboardQrScannerRuntime.hasPendingScanForTests());
+    }
+
+    @Test
+    public void resolveEditorActionRespectsNoEnterActionFlag() {
+        EditorInfo search = new EditorInfo();
+        search.imeOptions = EditorInfo.IME_ACTION_SEARCH;
+        assertEquals(EditorInfo.IME_ACTION_SEARCH, GboardQrScannerRuntime.resolveEditorAction(search));
+
+        EditorInfo multiline = new EditorInfo();
+        multiline.imeOptions = EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_ENTER_ACTION;
+        assertEquals(EditorInfo.IME_ACTION_NONE, GboardQrScannerRuntime.resolveEditorAction(multiline));
+
+        EditorInfo unspecified = new EditorInfo();
+        unspecified.imeOptions = EditorInfo.IME_ACTION_UNSPECIFIED;
+        assertEquals(EditorInfo.IME_ACTION_NONE, GboardQrScannerRuntime.resolveEditorAction(unspecified));
+
+        assertEquals(EditorInfo.IME_ACTION_NONE, GboardQrScannerRuntime.resolveEditorAction(null));
+    }
+
+    @Test
+    public void extractYPlaneHandlesRowStrideAndPixelStride() {
+        // 3x2 image with rowStride=5 and pixelStride=1
+        byte[] stride1 = new byte[]{
+                1, 2, 3, 99, 99,
+                4, 5, 6, 99, 99
+        };
+        byte[] out1 = new byte[6];
+        GboardQrScannerRuntime.extractYPlane(ByteBuffer.wrap(stride1), 3, 2, 5, 1, out1);
+        assertArrayEquals(new byte[]{1, 2, 3, 4, 5, 6}, out1);
+
+        // 2x2 image with rowStride=5 and pixelStride=2
+        byte[] stride2 = new byte[]{
+                10, 0, 20, 0, 99,
+                30, 0, 40, 0, 99
+        };
+        byte[] out2 = new byte[4];
+        GboardQrScannerRuntime.extractYPlane(ByteBuffer.wrap(stride2), 2, 2, 5, 2, out2);
+        assertArrayEquals(new byte[]{10, 20, 30, 40}, out2);
+    }
+
+    @Test
+    public void rotate90CWRotatesCorrectly() {
+        // 3x2 -> 2x3
+        byte[] src = new byte[]{
+                1, 2, 3,
+                4, 5, 6
+        };
+        byte[] dst = new byte[6];
+        GboardQrScannerRuntime.rotate90CW(src, 3, 2, dst);
+        assertArrayEquals(new byte[]{
+                4, 1,
+                5, 2,
+                6, 3
+        }, dst);
+    }
+}

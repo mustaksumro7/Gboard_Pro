@@ -118,6 +118,22 @@ internal fun applyGboardPatchesSettings(
         activity.setAndroidAttribute("theme", settingsTheme)
     }
 
+    val qrScannerActivity = application.childElements("activity").firstOrNull {
+        it.getAttributeNS(ANDROID_NS, "name") == GBOARD_QR_SCANNER_ACTIVITY_CLASS ||
+            it.getAttribute("android:name") == GBOARD_QR_SCANNER_ACTIVITY_CLASS
+    } ?: manifestDocument.createElement("activity").also { createdActivity ->
+        application.appendChild(createdActivity)
+    }
+    qrScannerActivity.setAndroidAttribute("name", GBOARD_QR_SCANNER_ACTIVITY_CLASS)
+    qrScannerActivity.setAndroidAttribute("exported", "false")
+    qrScannerActivity.setAndroidAttribute("theme", "@android:style/Theme.DeviceDefault.NoActionBar")
+    qrScannerActivity.setAndroidAttribute("screenOrientation", "portrait")
+    qrScannerActivity.setAndroidAttribute("launchMode", "singleTop")
+    qrScannerActivity.setAndroidAttribute("excludeFromRecents", "true")
+    qrScannerActivity.setAndroidAttribute("finishOnTaskLaunch", "true")
+    qrScannerActivity.setAndroidAttribute("taskAffinity", "")
+    qrScannerActivity.setAndroidAttribute("configChanges", "orientation|screenSize|keyboardHidden")
+
     val provider = application.childElements("provider").firstOrNull {
         it.getAttributeNS(ANDROID_NS, "name") == GBOARD_PATCHES_SETTINGS_PROVIDER_CLASS ||
             it.getAttribute("android:name") == GBOARD_PATCHES_SETTINGS_PROVIDER_CLASS
@@ -447,6 +463,8 @@ internal const val GBOARD_SPELL_CHECKER_XML_PATH = "res/xml/spell_checker.xml"
 
 internal const val GBOARD_PATCHES_SETTINGS_ACTIVITY_CLASS =
     "com.smartworldarafath.gboardpro.extension.settings.GboardPatchesSettingsActivity"
+internal const val GBOARD_QR_SCANNER_ACTIVITY_CLASS =
+    "com.smartworldarafath.gboardpro.extension.qrscanner.GboardQrScannerActivity"
 internal const val GBOARD_PATCHES_SETTINGS_PROVIDER_CLASS =
     "com.smartworldarafath.gboardpro.extension.settings.GboardPatchesSettingsProvider"
 internal const val GBOARD_PATCHES_SETTINGS_PROVIDER_AUTHORITY_SUFFIX = ".gboard_patches"

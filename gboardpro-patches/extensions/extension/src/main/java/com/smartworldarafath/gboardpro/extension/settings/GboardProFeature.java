@@ -32,6 +32,7 @@ public final class GboardProFeature implements GboardPatchesSettingsContract.Fea
     public List<GboardPatchesSettingsContract.Feature> getNavigationChildren() {
         return Arrays.asList(
                 new GboardBoardUiFeature(context),
+                new com.smartworldarafath.gboardpro.extension.qrscanner.GboardQrScannerSettingsFeature(context),
                 new GboardAdvancedSettingsFeature(context));
     }
 
@@ -53,7 +54,20 @@ public final class GboardProFeature implements GboardPatchesSettingsContract.Fea
                     }
                 }));
 
-        // 2. Advanced Settings
+        // 2. QR Code Scanner
+        rows.add(new GboardPatchesSettingsContract.NavigationRow(
+                "QR Code Scanner",
+                "Scan QR codes from keyboard with auto-fill & Enter",
+                true,
+                () -> {
+                    if (host != null) {
+                        GboardPatchesSettingsContract.openFeature(
+                                host,
+                                new com.smartworldarafath.gboardpro.extension.qrscanner.GboardQrScannerSettingsFeature(ctx));
+                    }
+                }));
+
+        // 3. Advanced Settings
         rows.add(new GboardPatchesSettingsContract.NavigationRow(
                 "Advanced Settings",
                 "Gemini voice typing, writing tools & modular patches",

@@ -7,6 +7,7 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.TextView;
+import com.smartworldarafath.gboardpro.extension.qrscanner.GboardQrScannerAccessPointRuntime;
 import com.smartworldarafath.gboardpro.extension.rambler.GboardRamblerVerbatimAccessPointRuntime;
 
 public final class GboardFeaturesMenuAccessibilityRuntime {
@@ -28,6 +29,7 @@ public final class GboardFeaturesMenuAccessibilityRuntime {
         }
         try {
             GboardRamblerVerbatimAccessPointRuntime.syncAccessPoint(view.getContext());
+            GboardQrScannerAccessPointRuntime.syncAccessPoint(view.getContext());
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                 view.setAccessibilityPaneTitle(resolvePaneTitle(view));
             }
@@ -46,6 +48,7 @@ public final class GboardFeaturesMenuAccessibilityRuntime {
         }
         try {
             GboardRamblerVerbatimAccessPointRuntime.syncAccessPoint(view.getContext());
+            GboardQrScannerAccessPointRuntime.syncAccessPoint(view.getContext());
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                 if (view.getAccessibilityPaneTitle() == null) {
                     view.setAccessibilityPaneTitle(resolvePaneTitle(view));
