@@ -124,4 +124,22 @@ public class GboardQrScannerRuntimeTest {
         assertTrue(confirmation.accept("QR-999",
                 1000L + GboardQrScannerRuntime.ScanConfirmation.CONFIRM_WINDOW_MS + 200L));
     }
+
+    @Test
+    public void isValidBarcodeResultRejectsNoiseAndAcceptsValidCodes() {
+        assertTrue(GboardQrScannerRuntime.isValidBarcodeResult("EAN_13", "8901058000290"));
+        assertTrue(GboardQrScannerRuntime.isValidBarcodeResult("UPC_A", "012345678905"));
+        assertTrue(GboardQrScannerRuntime.isValidBarcodeResult("CODE_128", "AB-123"));
+        assertTrue(GboardQrScannerRuntime.isValidBarcodeResult("CODE_39", "SKU1"));
+        assertTrue(GboardQrScannerRuntime.isValidBarcodeResult("ITF", "123456"));
+        assertTrue(GboardQrScannerRuntime.isValidBarcodeResult("CODABAR", "A123B"));
+
+        assertFalse(GboardQrScannerRuntime.isValidBarcodeResult("ITF", "1234"));
+        assertFalse(GboardQrScannerRuntime.isValidBarcodeResult("ITF", "12A456"));
+        assertFalse(GboardQrScannerRuntime.isValidBarcodeResult("CODABAR", "12"));
+        assertFalse(GboardQrScannerRuntime.isValidBarcodeResult("CODE_39", "12"));
+        assertFalse(GboardQrScannerRuntime.isValidBarcodeResult("CODE_128", "1"));
+        assertFalse(GboardQrScannerRuntime.isValidBarcodeResult("EAN_13", "   "));
+        assertFalse(GboardQrScannerRuntime.isValidBarcodeResult(null, "123456"));
+    }
 }

@@ -90,12 +90,37 @@ public class GboardQrScannerActivity extends Activity {
     private static final int TARGET_PREVIEW_HEIGHT = 720;
     private static final long AUTOFOCUS_PULSE_MS = 2_400L;
 
-    // 2D matrix codes only: strong finder/ECC eliminates 1D barcode false positives.
-    private static final List<BarcodeFormat> SUPPORTED_FORMATS = Arrays.asList(
+    // 2D matrix codes: strong finder + ECC, accept INSTANTLY on the first read (zero delay).
+    private static final List<BarcodeFormat> TWO_D_FORMATS = Arrays.asList(
             BarcodeFormat.QR_CODE,
             BarcodeFormat.DATA_MATRIX,
             BarcodeFormat.AZTEC
     );
+
+    // 1D retail/logistics barcodes: scanned on dedicated horizontal strips + 2-read confirmation.
+    private static final List<BarcodeFormat> ONE_D_FORMATS = Arrays.asList(
+            BarcodeFormat.EAN_13,
+            BarcodeFormat.EAN_8,
+            BarcodeFormat.UPC_A,
+            BarcodeFormat.UPC_E,
+            BarcodeFormat.CODE_128,
+            BarcodeFormat.CODE_39,
+            BarcodeFormat.CODE_93,
+            BarcodeFormat.CODABAR,
+            BarcodeFormat.ITF
+    );
+
+    private static final class ScanHit {
+        final String text;
+        final String formatName;
+        final boolean is2D;
+
+        ScanHit(String text, String formatName, boolean is2D) {
+            this.text = text;
+            this.formatName = formatName;
+            this.is2D = is2D;
+        }
+    }
 
     private TextureView textureView;
     private TextView torchButton;
@@ -125,13 +150,17 @@ public class GboardQrScannerActivity extends Activity {
     private boolean torchEnabled;
     private int sensorOrientation = 90;
     private boolean permissionRequested;
+    private int frameCounter;
 
     private final AtomicBoolean hasResult = new AtomicBoolean(false);
     private final AtomicBoolean isDecodingFrame = new AtomicBoolean(false);
     private final AtomicBoolean isOpeningCamera = new AtomicBoolean(false);
-    private final GboardQrScannerRuntime.ScanConfirmation scanConfirmation =
+    private final GboardQrScannerRuntime.ScanConfirmation barcodeConfirmation =
             new GboardQrScannerRuntime.ScanConfirmation();
-    private MultiFormatReader qrReader;
+    private MultiFormatReader qrFastReader;
+    private MultiFormatReader qrHardReader;
+    private MultiFormatReader barcodeFastReader;
+    private MultiFormatReader barcodeHardReader;
     private byte[] captureBuffer;
     private byte[] decodeBuffer;
     private byte[] rotatedBuffer;
@@ -161,13 +190,29 @@ public class GboardQrScannerActivity extends Activity {
         } catch (Throwable ignored) {
         }
 
-        qrReader = createReader();
+        qrFastReader = createReader(TWO_D_FORMATS, true, false);
+        qrHardReader = createReader(TWO_D_FORMATS, true, true);
+        barcodeFastReader = createReader(ONE_D_FORMATS, false, false);
+        barcodeHardReader = createReader(ONE_D_FORMATS, false, true);
         setContentView(buildContentView());
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        hasResult.set(false);
+        isDecodingFrame.set(false);
+        frameCounter = 0;
+        barcodeConfirmation.reset();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        hasResult.set(false);
+        isDecodingFrame.set(false);
+        frameCounter = 0;
+        barcodeConfirmation.reset();
         GboardQrScannerRuntime.setScannerVisible(true);
         updateAutoEnterPill();
         startBackgroundThreads();
@@ -271,7 +316,7 @@ public class GboardQrScannerActivity extends Activity {
         topBar.addView(closeBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
         TextView title = new TextView(this);
-        title.setText("Scan QR Code");
+        title.setText("Scan QR or Barcode");
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         title.setGravity(Gravity.CENTER);
@@ -756,8 +801,8 @@ public class GboardQrScannerActivity extends Activity {
                                         previewRequestBuilder.build(),
                                         null,
                                         cameraHandler);
-                                scanConfirmation.reset();
-                                setStatusText("Point camera at a QR code (tap to focus)");
+                                barcodeConfirmation.reset();
+                                setStatusText("Point at QR code or barcode (tap to focus)");
                                 startAutofocusPulse();
                             } catch (Throwable t) {
                                 Log.e(TAG, "Failed to start preview", t);
@@ -992,28 +1037,81 @@ public class GboardQrScannerActivity extends Activity {
         if (hasResult.get()) {
             return;
         }
-        // Try upright frame (center crop then full), then rotated portrait frame.
-        String decoded = tryDecodeRegionAndFull(yData, width, height);
-        if (decoded == null && (sensorOrientation == 90 || sensorOrientation == 270)) {
+        final int idx = frameCounter++;
+        final boolean canRotate = (sensorOrientation == 90 || sensorOrientation == 270);
+        boolean rotatedReady = false;
+
+        // ---- FAST PATH (runs every frame, ~15-35ms total -> instant response) ----
+        // 1. 2D QR / DataMatrix / Aztec on 78% center square crop (NO TRY_HARDER -> ultra fast).
+        ScanHit hit = tryDecode2DCrop(qrFastReader, yData, width, height, false, false);
+
+        // 2. 1D Barcode horizontal strip on 90°-rotated portrait frame (normal phone hold).
+        if (hit == null && canRotate) {
             int needed = width * height;
             if (rotatedBuffer == null || rotatedBuffer.length < needed) {
                 rotatedBuffer = new byte[needed];
             }
             GboardQrScannerRuntime.rotate90CW(yData, width, height, rotatedBuffer);
-            decoded = tryDecodeRegionAndFull(rotatedBuffer, height, width);
+            rotatedReady = true;
+            hit = tryDecode1DStrip(barcodeFastReader, rotatedBuffer, height, width, 0.94f, 0.56f, false);
         }
-        if (decoded == null) {
+
+        // 3. 1D Barcode horizontal strip on raw landscape frame (vertical/sideways barcode).
+        if (hit == null) {
+            hit = tryDecode1DStrip(barcodeFastReader, yData, width, height, 0.94f, 0.56f, false);
+        }
+
+        // 4. 2D GlobalHistogram fast pass (handles glossy screens & low contrast instantly).
+        if (hit == null) {
+            hit = tryDecode2DCrop(qrFastReader, yData, width, height, true, false);
+        }
+
+        // ---- FALLBACK PATH (1 lightweight extra pass per frame so FPS stays 20-30 FPS) ----
+        if (hit == null) {
+            int slot = idx % 3;
+            if (slot == 0) {
+                // Full-frame 2D TRY_HARDER (tiny, dense, far-away, or off-center QR codes).
+                hit = tryDecode2DFull(qrHardReader, yData, width, height, false);
+            } else if (slot == 1) {
+                // Inverted 2D (white-on-black / dark-mode QR codes on screens).
+                hit = tryDecode2DCrop(qrFastReader, yData, width, height, false, true);
+                if (hit == null) {
+                    hit = tryDecode2DCrop(qrFastReader, yData, width, height, true, true);
+                }
+            } else {
+                // Tough 1D barcodes with TRY_HARDER (thin, glossy, or slightly angled barcodes).
+                if (canRotate && !rotatedReady) {
+                    int needed = width * height;
+                    if (rotatedBuffer == null || rotatedBuffer.length < needed) {
+                        rotatedBuffer = new byte[needed];
+                    }
+                    GboardQrScannerRuntime.rotate90CW(yData, width, height, rotatedBuffer);
+                    rotatedReady = true;
+                }
+                if (rotatedReady) {
+                    hit = tryDecode1DStrip(barcodeHardReader, rotatedBuffer, height, width, 0.96f, 0.68f, true);
+                }
+                if (hit == null) {
+                    hit = tryDecode1DStrip(barcodeHardReader, yData, width, height, 0.96f, 0.68f, true);
+                }
+            }
+        }
+
+        if (hit == null) {
             return;
         }
 
-        if (!scanConfirmation.accept(decoded, SystemClock.elapsedRealtime())) {
-            setStatusText("Hold steady — reading QR...");
+        // 2D codes have strong ECC/finders -> ACCEPT INSTANTLY on the first read (zero delay!).
+        // 1D barcodes require 2 matching reads within 3.5s -> zero background stripe false positives.
+        if (!hit.is2D && !barcodeConfirmation.accept(hit.text, SystemClock.elapsedRealtime())) {
+            setStatusText("Hold steady — reading barcode...");
             return;
         }
 
         if (hasResult.compareAndSet(false, true)) {
             stopAutofocusPulse();
-            final String finalText = decoded.trim();
+            final String finalText = hit.text.trim();
+            final String label = hit.is2D ? "QR Scanned: " : "Barcode Scanned: ";
             final String preview = finalText.length() > 36
                     ? finalText.substring(0, 36) + "..."
                     : finalText;
@@ -1023,7 +1121,7 @@ public class GboardQrScannerActivity extends Activity {
                     triggerHaptic();
                     Toast.makeText(
                             GboardQrScannerActivity.this,
-                            "QR Scanned: " + preview,
+                            label + preview,
                             Toast.LENGTH_SHORT).show();
                     GboardQrScannerRuntime.setScannerVisible(false);
                     GboardQrScannerRuntime.onQrScanned(GboardQrScannerActivity.this, finalText);
@@ -1033,67 +1131,115 @@ public class GboardQrScannerActivity extends Activity {
         }
     }
 
-    private String tryDecodeRegionAndFull(byte[] data, int width, int height) {
-        // 1. Center square crop (76% of shortest side): boosts accuracy on small/dense QRs.
-        int cropSize = Math.round(Math.min(width, height) * 0.76f);
-        if (cropSize >= 120 && cropSize < Math.max(width, height)) {
-            int left = (width - cropSize) / 2;
-            int top = (height - cropSize) / 2;
-            PlanarYUVLuminanceSource crop = new PlanarYUVLuminanceSource(
-                    data, width, height, left, top, cropSize, cropSize, false);
-            String hit = tryAllBinarizers(crop);
-            if (hit != null) {
-                return hit;
-            }
+    private ScanHit tryDecode2DCrop(
+            MultiFormatReader reader,
+            byte[] data,
+            int width,
+            int height,
+            boolean useGlobal,
+            boolean invert) {
+        int cropSize = Math.round(Math.min(width, height) * 0.78f);
+        if (cropSize < 120) {
+            return null;
         }
-        // 2. Full frame fallback (giant or slightly off-center QR codes).
-        PlanarYUVLuminanceSource full = new PlanarYUVLuminanceSource(
+        int left = (width - cropSize) / 2;
+        int top = (height - cropSize) / 2;
+        LuminanceSource source = new PlanarYUVLuminanceSource(
+                data, width, height, left, top, cropSize, cropSize, false);
+        if (invert) {
+            source = source.invert();
+        }
+        BinaryBitmap bitmap = new BinaryBitmap(
+                useGlobal ? new GlobalHistogramBinarizer(source) : new HybridBinarizer(source));
+        return decodeWithReader(reader, bitmap, true);
+    }
+
+    private ScanHit tryDecode2DFull(
+            MultiFormatReader reader,
+            byte[] data,
+            int width,
+            int height,
+            boolean invert) {
+        LuminanceSource source = new PlanarYUVLuminanceSource(
                 data, width, height, 0, 0, width, height, false);
-        return tryAllBinarizers(full);
+        if (invert) {
+            source = source.invert();
+        }
+        ScanHit hit = decodeWithReader(reader, new BinaryBitmap(new HybridBinarizer(source)), true);
+        if (hit != null) {
+            return hit;
+        }
+        return decodeWithReader(reader, new BinaryBitmap(new GlobalHistogramBinarizer(source)), true);
     }
 
-    private String tryAllBinarizers(LuminanceSource source) {
-        String text = decodeWithReader(new BinaryBitmap(new HybridBinarizer(source)));
-        if (text != null) {
-            return text;
+    private ScanHit tryDecode1DStrip(
+            MultiFormatReader reader,
+            byte[] data,
+            int width,
+            int height,
+            float widthFrac,
+            float heightFrac,
+            boolean tryBothBinarizers) {
+        int cropW = Math.round(width * widthFrac);
+        int cropH = Math.round(height * heightFrac);
+        if (cropW < 120 || cropH < 60) {
+            return null;
         }
-        text = decodeWithReader(new BinaryBitmap(new GlobalHistogramBinarizer(source)));
-        if (text != null) {
-            return text;
+        int left = (width - cropW) / 2;
+        int top = (height - cropH) / 2;
+        LuminanceSource source = new PlanarYUVLuminanceSource(
+                data, width, height, left, top, cropW, cropH, false);
+        ScanHit hit = decodeWithReader(reader, new BinaryBitmap(new HybridBinarizer(source)), false);
+        if (hit != null || !tryBothBinarizers) {
+            return hit;
         }
-        LuminanceSource inverted = source.invert();
-        text = decodeWithReader(new BinaryBitmap(new HybridBinarizer(inverted)));
-        if (text != null) {
-            return text;
-        }
-        return decodeWithReader(new BinaryBitmap(new GlobalHistogramBinarizer(inverted)));
+        return decodeWithReader(reader, new BinaryBitmap(new GlobalHistogramBinarizer(source)), false);
     }
 
-    private String decodeWithReader(BinaryBitmap bitmap) {
+    private ScanHit decodeWithReader(MultiFormatReader reader, BinaryBitmap bitmap, boolean is2D) {
         try {
-            Result result = qrReader.decodeWithState(bitmap);
-            if (result != null && SUPPORTED_FORMATS.contains(result.getBarcodeFormat())) {
-                String text = result.getText();
-                if (text != null && !text.trim().isEmpty()) {
-                    return text;
+            Result result = reader.decodeWithState(bitmap);
+            if (result == null) {
+                return null;
+            }
+            BarcodeFormat format = result.getBarcodeFormat();
+            String text = result.getText();
+            if (text == null || text.trim().isEmpty()) {
+                return null;
+            }
+            if (is2D) {
+                if (!TWO_D_FORMATS.contains(format)) {
+                    return null;
+                }
+            } else {
+                if (!ONE_D_FORMATS.contains(format)
+                        || !GboardQrScannerRuntime.isValidBarcodeResult(format.name(), text)) {
+                    return null;
                 }
             }
-            return null;
+            return new ScanHit(text, format.name(), is2D);
         } catch (NotFoundException ignored) {
             return null;
         } catch (Throwable ignored) {
             return null;
         } finally {
-            qrReader.reset();
+            reader.reset();
         }
     }
 
-    private MultiFormatReader createReader() {
+    private MultiFormatReader createReader(
+            List<BarcodeFormat> formats,
+            boolean utf8,
+            boolean tryHarder) {
         MultiFormatReader reader = new MultiFormatReader();
         Map<DecodeHintType, Object> hints = new EnumMap<>(DecodeHintType.class);
-        hints.put(DecodeHintType.POSSIBLE_FORMATS, SUPPORTED_FORMATS);
-        hints.put(DecodeHintType.CHARACTER_SET, "UTF-8");
-        hints.put(DecodeHintType.TRY_HARDER, Boolean.TRUE);
+        hints.put(DecodeHintType.POSSIBLE_FORMATS, formats);
+        if (utf8) {
+            hints.put(DecodeHintType.CHARACTER_SET, "UTF-8");
+        }
+        if (tryHarder) {
+            hints.put(DecodeHintType.TRY_HARDER, Boolean.TRUE);
+        }
         reader.setHints(hints);
         return reader;
     }
@@ -1221,11 +1367,12 @@ public class GboardQrScannerActivity extends Activity {
             super.onDraw(canvas);
             float w = getWidth();
             float h = getHeight();
-            float size = Math.min(w, h) * 0.66f;
-            float left = (w - size) * 0.5f;
-            float top = (h - size) * 0.44f;
-            float right = left + size;
-            float bottom = top + size;
+            float boxW = Math.min(w * 0.82f, h * 0.62f);
+            float boxH = boxW * 0.68f;
+            float left = (w - boxW) * 0.5f;
+            float top = (h - boxH) * 0.44f;
+            float right = left + boxW;
+            float bottom = top + boxH;
             float radius = dp(18);
             float len = dp(28);
 

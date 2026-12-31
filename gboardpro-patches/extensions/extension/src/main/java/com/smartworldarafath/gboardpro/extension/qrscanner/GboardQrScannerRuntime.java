@@ -35,11 +35,11 @@ public final class GboardQrScannerRuntime {
 
     private static final String TAG = "GboardProQR";
     static final long PENDING_SCAN_TTL_MS = 15_000L;
-    private static final long POST_IMS_BIND_DELAY_MS = 180L;
-    private static final long AUTO_ENTER_DELAY_MS = 140L;
+    private static final long POST_IMS_BIND_DELAY_MS = 110L;
+    private static final long AUTO_ENTER_DELAY_MS = 100L;
     private static final long CLIPBOARD_BACKUP_DELAY_MS = 2_000L;
     private static final long[] RETRY_DELAYS_MS = new long[]{
-            250L, 500L, 800L, 1_200L, 1_700L, 2_300L, 3_200L, 4_500L
+            150L, 320L, 550L, 850L, 1_250L, 1_750L, 2_400L, 3_400L, 4_800L
     };
 
     static final class PendingScan {
@@ -240,17 +240,22 @@ public final class GboardQrScannerRuntime {
             current.backedUpToClipboard.set(true);
         }
 
-        // Retry across window-transition delays; prefer a fresh onStartInputView session first.
+        // Retry across window-transition delays; prefer a fresh onStartInputView session and visible keyboard.
         for (int i = 0; i < RETRY_DELAYS_MS.length; i++) {
             final long delay = RETRY_DELAYS_MS[i];
-            final boolean allowExistingSession = delay >= 800L;
+            final boolean allowExistingSession = delay >= 850L;
+            final boolean allowHiddenIme = delay >= 2_400L;
             getMainHandler().postDelayed(new Runnable() {
                 @Override
                 public void run() {
                     if (pendingScan.get() != current || current.committed.get()) {
                         return;
                     }
-                    tryCommitPendingScan(imsRef.get(), lastEditorInfo, allowExistingSession);
+                    tryCommitPendingScan(
+                            imsRef.get(),
+                            lastEditorInfo,
+                            allowExistingSession,
+                            allowHiddenIme);
                 }
             }, delay);
         }
@@ -264,7 +269,7 @@ public final class GboardQrScannerRuntime {
                     if (current.backedUpToClipboard.compareAndSet(false, true)) {
                         copyToClipboard(appContext, current.text);
                     }
-                    showToast(appContext, "QR copied — tap text box to fill");
+                    showToast(appContext, "Code copied — tap text box to fill");
                 }
             }
         }, CLIPBOARD_BACKUP_DELAY_MS);
@@ -280,7 +285,7 @@ public final class GboardQrScannerRuntime {
             getMainHandler().postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    tryCommitPendingScan(imsRef.get(), lastEditorInfo, true);
+                    tryCommitPendingScan(imsRef.get(), lastEditorInfo, true, false);
                 }
             }, POST_IMS_BIND_DELAY_MS);
         }
@@ -288,13 +293,21 @@ public final class GboardQrScannerRuntime {
 
     public static boolean flushPendingScanIfReady(Context context) {
         captureInputMethodService(context);
-        return tryCommitPendingScan(imsRef.get(), lastEditorInfo, true);
+        return tryCommitPendingScan(imsRef.get(), lastEditorInfo, true, true);
     }
 
     private static boolean tryCommitPendingScan(
             final InputMethodService ims,
             final EditorInfo fallbackEditorInfo,
             boolean allowExistingSession) {
+        return tryCommitPendingScan(ims, fallbackEditorInfo, allowExistingSession, false);
+    }
+
+    private static boolean tryCommitPendingScan(
+            final InputMethodService ims,
+            final EditorInfo fallbackEditorInfo,
+            boolean allowExistingSession,
+            boolean allowHiddenIme) {
         PendingScan scan = pendingScan.get();
         if (scan == null || scan.committed.get()) {
             return false;
@@ -307,6 +320,17 @@ public final class GboardQrScannerRuntime {
         if (ims == null || scannerVisible.get()) {
             return false;
         }
+        // Wait for the keyboard view to actually be attached/shown so commitText never lands
+        // in a stale pre-scanner dummy InputConnection that silently returns true and drops text.
+        boolean inputViewShown;
+        try {
+            inputViewShown = ims.isInputViewShown();
+        } catch (Throwable ignored) {
+            inputViewShown = true;
+        }
+        if (!inputViewShown && !allowHiddenIme) {
+            return false;
+        }
         // Wait briefly for the post-scanner onStartInputView session before falling back.
         boolean hasFreshSession = scan.sessionAtLaunch < 0
                 || inputSessionCounter.get() > scan.sessionAtLaunch;
@@ -314,7 +338,7 @@ public final class GboardQrScannerRuntime {
             return false;
         }
         EditorInfo currentEditor = ims.getCurrentInputEditorInfo();
-        if (currentEditor != null && currentEditor.inputType == 0 && !allowExistingSession) {
+        if (currentEditor != null && currentEditor.inputType == 0 && !allowHiddenIme) {
             return false;
         }
         final InputConnection ic = ims.getCurrentInputConnection();
@@ -324,12 +348,25 @@ public final class GboardQrScannerRuntime {
         if (!scan.committed.compareAndSet(false, true)) {
             return false;
         }
+        boolean batched = false;
         try {
+            try {
+                ic.beginBatchEdit();
+                batched = true;
+            } catch (Throwable ignored) {
+            }
             try {
                 ic.finishComposingText();
             } catch (Throwable ignored) {
             }
             boolean ok = ic.commitText(scan.text, 1);
+            if (batched) {
+                try {
+                    ic.endBatchEdit();
+                } catch (Throwable ignored) {
+                }
+                batched = false;
+            }
             if (!ok) {
                 // Allow a later retry when the real editor finishes attaching.
                 scan.committed.set(false);
@@ -337,7 +374,7 @@ public final class GboardQrScannerRuntime {
                 return false;
             }
             pendingScan.compareAndSet(scan, null);
-            Log.i(TAG, "Committed scanned QR text (autoEnter=" + scan.autoEnter + ")");
+            Log.i(TAG, "Committed scanned code (autoEnter=" + scan.autoEnter + ", shown=" + inputViewShown + ")");
 
             if (scan.autoEnter) {
                 final EditorInfo info = ims.getCurrentInputEditorInfo() != null
@@ -354,8 +391,14 @@ public final class GboardQrScannerRuntime {
             }
             return true;
         } catch (Throwable t) {
+            if (batched) {
+                try {
+                    ic.endBatchEdit();
+                } catch (Throwable ignored) {
+                }
+            }
             scan.committed.set(false);
-            Log.e(TAG, "Failed to commit scanned QR text", t);
+            Log.e(TAG, "Failed to commit scanned code", t);
             return false;
         }
     }
@@ -539,6 +582,43 @@ public final class GboardQrScannerRuntime {
         }
         Context app = context.getApplicationContext();
         return app != null ? app : context;
+    }
+
+    /**
+     * Strict sanity filter for 1D barcode reads so background stripes/noise cannot trigger
+     * accidental scans while valid EAN/UPC/Code128/Code39/Code93/Codabar/ITF barcodes pass cleanly.
+     */
+    static boolean isValidBarcodeResult(String formatName, String text) {
+        if (formatName == null || text == null) {
+            return false;
+        }
+        String trimmed = text.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        if ("ITF".equals(formatName)) {
+            if (trimmed.length() < 6) {
+                return false;
+            }
+            for (int i = 0; i < trimmed.length(); i++) {
+                char c = trimmed.charAt(i);
+                if (c < '0' || c > '9') {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if ("CODABAR".equals(formatName)) {
+            return trimmed.length() >= 4;
+        }
+        if ("CODE_39".equals(formatName) || "CODE_93".equals(formatName)) {
+            return trimmed.length() >= 3;
+        }
+        if ("CODE_128".equals(formatName)) {
+            return trimmed.length() >= 2;
+        }
+        // EAN_13, EAN_8, UPC_A, UPC_E already pass ZXing's strict check-digit verification.
+        return true;
     }
 
     private static void showToast(final Context context, final String message) {
