@@ -53,6 +53,43 @@ public final class GboardQrScannerRuntime {
         }
     }
 
+    /**
+     * Requires two matching reads within {@link #CONFIRM_WINDOW_MS} before accepting a scan,
+     * preventing stray single-frame false positives from auto-closing the camera.
+     */
+    static final class ScanConfirmation {
+        static final long CONFIRM_WINDOW_MS = 1_800L;
+        static final int REQUIRED_HITS = 2;
+
+        private String lastText;
+        private long lastSeenMs;
+        private int hits;
+
+        synchronized boolean accept(String text, long nowMs) {
+            if (text == null) {
+                return false;
+            }
+            String trimmed = text.trim();
+            if (trimmed.isEmpty()) {
+                return false;
+            }
+            if (trimmed.equals(lastText) && (nowMs - lastSeenMs) <= CONFIRM_WINDOW_MS) {
+                hits++;
+            } else {
+                lastText = trimmed;
+                hits = 1;
+            }
+            lastSeenMs = nowMs;
+            return hits >= REQUIRED_HITS;
+        }
+
+        synchronized void reset() {
+            lastText = null;
+            lastSeenMs = 0L;
+            hits = 0;
+        }
+    }
+
     private static volatile WeakReference<InputMethodService> imsRef = new WeakReference<>(null);
     private static final AtomicReference<PendingScan> pendingScan = new AtomicReference<>(null);
 

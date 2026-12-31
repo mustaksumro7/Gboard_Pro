@@ -104,4 +104,21 @@ public class GboardQrScannerRuntimeTest {
                 6, 3
         }, dst);
     }
+
+    @Test
+    public void scanConfirmationRequiresTwoMatchingReadsWithinWindow() {
+        GboardQrScannerRuntime.ScanConfirmation confirmation =
+                new GboardQrScannerRuntime.ScanConfirmation();
+        assertFalse(confirmation.accept("   ", 1000L));
+        assertFalse(confirmation.accept("QR-123", 1000L));
+        assertFalse(confirmation.accept("QR-456", 1200L));
+        assertTrue(confirmation.accept("QR-456", 1500L));
+
+        confirmation.reset();
+        assertFalse(confirmation.accept("QR-999", 1000L));
+        assertFalse(confirmation.accept("QR-999",
+                1000L + GboardQrScannerRuntime.ScanConfirmation.CONFIRM_WINDOW_MS + 1L));
+        assertTrue(confirmation.accept("QR-999",
+                1000L + GboardQrScannerRuntime.ScanConfirmation.CONFIRM_WINDOW_MS + 200L));
+    }
 }
