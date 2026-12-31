@@ -126,8 +126,8 @@ internal fun applyGboardPatchesSettings(
     }
     qrScannerActivity.setAndroidAttribute("name", GBOARD_QR_SCANNER_ACTIVITY_CLASS)
     qrScannerActivity.setAndroidAttribute("exported", "false")
-    qrScannerActivity.setAndroidAttribute("theme", "@android:style/Theme.DeviceDefault.NoActionBar")
-    qrScannerActivity.setAndroidAttribute("screenOrientation", "portrait")
+    qrScannerActivity.setAndroidAttribute("theme", "@android:style/Theme.Translucent.NoTitleBar")
+    qrScannerActivity.setAndroidAttribute("screenOrientation", "unspecified")
     qrScannerActivity.setAndroidAttribute("launchMode", "singleTop")
     qrScannerActivity.setAndroidAttribute("excludeFromRecents", "true")
     qrScannerActivity.setAndroidAttribute("finishOnTaskLaunch", "true")

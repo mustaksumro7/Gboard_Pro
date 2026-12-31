@@ -188,6 +188,8 @@ public final class GboardQrScannerRuntime {
         }
     }
 
+    public static final String EXTRA_KB_HEIGHT_PX = "kb_height_px";
+
     /**
      * Direct hook invoked from {@code InputMethodService.onFinishInputView(boolean)}.
      */
@@ -203,14 +205,7 @@ public final class GboardQrScannerRuntime {
     }
 
     public static void dismissInlineScanner() {
-        GboardQrInlineScannerView current = activeInlineView.get();
-        if (current != null) {
-            activeInlineView = new WeakReference<>(null);
-            try {
-                current.closeAndRemove();
-            } catch (Throwable ignored) {
-            }
-        }
+        activeInlineView = new WeakReference<>(null);
     }
 
     /**
@@ -235,88 +230,75 @@ public final class GboardQrScannerRuntime {
     }
 
     /**
-     * Opens the QR/Barcode scanner INLINE inside the keyboard area when CAMERA permission is
-     * already granted; otherwise falls back to {@link GboardQrScannerActivity} to request it.
+     * Measures the keyboard height and launches the translucent keyboard-height bottom-sheet
+     * {@link GboardQrScannerActivity}. Never mounts a Camera2 TextureView directly inside the
+     * InputMethodService process window, preventing RenderThread/HAL crashes on OEM ROMs.
      */
     public static void launchScanner(View anchorView) {
         if (anchorView == null) {
             return;
         }
-        Context ctx = anchorView.getContext();
-        captureInputMethodService(ctx);
-        if (tryToggleInlineScanner(anchorView, ctx, imsRef.get())) {
-            return;
+        try {
+            Context ctx = anchorView.getContext();
+            captureInputMethodService(ctx);
+            int kbHeightPx = measureKeyboardHeight(anchorView, imsRef.get());
+            launchScannerWithHeight(ctx, kbHeightPx);
+        } catch (Throwable t) {
+            Log.e(TAG, "launchScanner(View) failed", t);
+            try {
+                showToast(anchorView.getContext(), "Unable to open scanner: " + t.getClass().getSimpleName());
+            } catch (Throwable ignored) {
+            }
         }
-        launchScanner(ctx);
     }
 
     /**
-     * Opens the inline keyboard scanner when possible, or falls back to the standalone Activity
-     * (used for first-time permission request or Settings "Test QR Scanner").
+     * Launches the translucent keyboard-height QR/Barcode scanner activity.
      */
     public static void launchScanner(Context context) {
         if (context == null) {
             return;
         }
-        captureInputMethodService(context);
-        if (tryToggleInlineScanner(null, context, imsRef.get())) {
-            return;
+        try {
+            captureInputMethodService(context);
+            int kbHeightPx = measureKeyboardHeight(null, imsRef.get());
+            launchScannerWithHeight(context, kbHeightPx);
+        } catch (Throwable t) {
+            Log.e(TAG, "launchScanner(Context) failed", t);
+            showToast(context, "Unable to open scanner: " + t.getClass().getSimpleName());
         }
+    }
+
+    private static void launchScannerWithHeight(Context context, int kbHeightPx) {
         sessionWhenScannerLaunched.set(inputSessionCounter.get());
         Context launchContext = context.getApplicationContext();
         if (launchContext == null) {
             launchContext = context;
         }
-        try {
-            Intent intent = new Intent(launchContext, GboardQrScannerActivity.class);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-            launchContext.startActivity(intent);
-        } catch (Throwable t) {
-            Log.e(TAG, "Failed to launch GboardQrScannerActivity", t);
-            showToast(launchContext, "Unable to open QR scanner");
+        Intent intent = new Intent(launchContext, GboardQrScannerActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        if (kbHeightPx > 0) {
+            intent.putExtra(EXTRA_KB_HEIGHT_PX, kbHeightPx);
         }
+        launchContext.startActivity(intent);
+    }
+
+    private static int measureKeyboardHeight(View anchorView, InputMethodService ims) {
+        try {
+            FrameLayout host = findKeyboardOverlayHost(anchorView, ims);
+            if (host != null && host.getHeight() > 0) {
+                return host.getHeight();
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
     }
 
     private static boolean tryToggleInlineScanner(
             final View anchorView,
             final Context context,
             final InputMethodService ims) {
-        // Toggle off cleanly if already visible.
-        GboardQrInlineScannerView existing = activeInlineView.get();
-        if (existing != null && existing.isAttachedToWindow()) {
-            dismissInlineScanner();
-            return true;
-        }
-        if (context == null || !hasCameraPermission(context)) {
-            return false;
-        }
-        final FrameLayout host = findKeyboardOverlayHost(anchorView, ims);
-        if (host == null) {
-            return false;
-        }
-        View stale = host.findViewWithTag(GboardQrInlineScannerView.OVERLAY_TAG);
-        if (stale instanceof GboardQrInlineScannerView) {
-            ((GboardQrInlineScannerView) stale).closeAndRemove();
-            activeInlineView = new WeakReference<>(null);
-            return true;
-        }
-        final GboardQrInlineScannerView overlay = new GboardQrInlineScannerView(
-                host.getContext(),
-                ims,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        activeInlineView = new WeakReference<>(null);
-                    }
-                });
-        activeInlineView = new WeakReference<>(overlay);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT);
-        host.addView(overlay, lp);
-        overlay.bringToFront();
-        Log.i(TAG, "Opened inline QR/Barcode scanner inside keyboard");
-        return true;
+        return false;
     }
 
     private static FrameLayout findKeyboardOverlayHost(View anchorView, InputMethodService ims) {

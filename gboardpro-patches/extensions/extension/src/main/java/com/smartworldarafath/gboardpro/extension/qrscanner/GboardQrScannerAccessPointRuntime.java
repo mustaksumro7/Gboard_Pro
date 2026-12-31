@@ -211,8 +211,12 @@ public final class GboardQrScannerAccessPointRuntime {
         btn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                GboardQrScannerRuntime.captureInputMethodService(v.getContext());
-                GboardQrScannerRuntime.launchScanner(v);
+                try {
+                    GboardQrScannerRuntime.captureInputMethodService(v.getContext());
+                    GboardQrScannerRuntime.launchScanner(v);
+                } catch (Throwable t) {
+                    Log.e(TAG, "Top bar QR click failed", t);
+                }
             }
         });
 
