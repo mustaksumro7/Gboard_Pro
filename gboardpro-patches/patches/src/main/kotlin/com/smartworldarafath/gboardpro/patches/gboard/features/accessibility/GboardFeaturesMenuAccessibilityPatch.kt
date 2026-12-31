@@ -99,7 +99,7 @@ internal val gboardFeaturesMenuAccessibilityPatch = bytecodePatch(
             }
             method.addInstructions(
                 0,
-                RuntimeCallEmitter.invoke(imsStartCall, "p0, p1"),
+                RuntimeCallEmitter.invoke(imsStartCall, "p0 .. p1"),
             )
         }
 
@@ -113,7 +113,7 @@ internal val gboardFeaturesMenuAccessibilityPatch = bytecodePatch(
             }
             method.addInstructions(
                 0,
-                RuntimeCallEmitter.invoke(imsShownCall, "p0"),
+                RuntimeCallEmitter.invoke(imsShownCall, "p0 .. p0"),
             )
         }
     }
