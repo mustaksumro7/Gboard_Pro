@@ -849,4 +849,64 @@
         <translation locale="th">เปิดใช้รูปแบบปุ่มโค้งมน Material 3 Expressive (Belka)</translation>
         <translation locale="uk">Увімкнути закруглений стиль клавіш Material 3 Expressive (Belka).</translation>
     </string>
+    <string name="gboard_patches_clipboard_history_duration_1h">
+        <translation locale="en">1 hour</translation>
+    </string>
+    <string name="gboard_patches_clipboard_history_duration_24h">
+        <translation locale="en">24 hours</translation>
+    </string>
+    <string name="gboard_patches_clipboard_history_duration_30d">
+        <translation locale="en">30 days</translation>
+    </string>
+    <string name="gboard_patches_clipboard_history_duration_7d">
+        <translation locale="en">7 days</translation>
+    </string>
+    <string name="gboard_patches_clipboard_history_duration_dialog_title">
+        <translation locale="en">Clipboard history duration</translation>
+    </string>
+    <string name="gboard_patches_clipboard_history_duration_never">
+        <translation locale="en">Never (Unlimited / Manual deletion only)</translation>
+    </string>
+    <string name="gboard_patches_clipboard_history_duration_summary">
+        <translation locale="en">Choose how long unpinned items are kept</translation>
+    </string>
+    <string name="gboard_patches_clipboard_history_duration_title">
+        <translation locale="en">History retention</translation>
+    </string>
+    <string name="gboard_patches_clipboard_history_error_summary">
+        <translation locale="en">Could not load clipboard history preferences</translation>
+    </string>
+    <string name="gboard_patches_clipboard_history_error_title">
+        <translation locale="en">Clipboard settings unavailable</translation>
+    </string>
+    <string name="gboard_patches_clipboard_history_header_summary">
+        <translation locale="en">Configure how long clipboard items are kept</translation>
+    </string>
+    <string name="gboard_patches_clipboard_history_section_behavior">
+        <translation locale="en">Retention behavior</translation>
+    </string>
+    <string name="gboard_patches_clipboard_history_summary">
+        <translation locale="en">Manage clipboard retention duration</translation>
+    </string>
+    <string name="gboard_patches_clipboard_history_title">
+        <translation locale="en">Clipboard history</translation>
+    </string>
+    <string name="gboard_patches_frequently_used_emojis_summary">
+        <translation locale="en">Show frequently used emojis instead of recently used emojis in the emoji drawer</translation>
+    </string>
+    <string name="gboard_patches_frequently_used_emojis_title">
+        <translation locale="en">Frequently used emojis</translation>
+    </string>
+    <string name="gboard_patches_google_sans_summary">
+        <translation locale="en">Enable Google Sans Flex font on keyboard keycaps and Material 3 Expressive styling.</translation>
+    </string>
+    <string name="gboard_patches_google_sans_title">
+        <translation locale="en">Google Sans Flex typography</translation>
+    </string>
+    <string name="gboard_patches_undo_button_summary">
+        <translation locale="en">Show proactive Undo chip in suggestion strip after autocorrection and text edits.</translation>
+    </string>
+    <string name="gboard_patches_undo_button_title">
+        <translation locale="en">Undo button</translation>
+    </string>
 </settings-text>
