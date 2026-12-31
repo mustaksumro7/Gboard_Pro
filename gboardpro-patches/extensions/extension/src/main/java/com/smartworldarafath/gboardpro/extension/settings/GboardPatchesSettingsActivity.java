@@ -3724,6 +3724,31 @@ public final class GboardPatchesSettingsActivity extends Activity
                     }
                 }));
 
+        boolean qrEnabled = com.smartworldarafath.gboardpro.extension.qrscanner.GboardQrScannerSettings.isEnabled(context);
+        boolean qrAutoEnter = com.smartworldarafath.gboardpro.extension.qrscanner.GboardQrScannerSettings.isAutoEnterEnabled(context);
+        rows.add(new GboardPatchesSettingsContract.ToggleRow(
+                "QR Code Scanner",
+                "Show QR Scan pill button inside the keyboard features menu (4-dots icon).",
+                true,
+                qrEnabled,
+                value -> {
+                    com.smartworldarafath.gboardpro.extension.qrscanner.GboardQrScannerSettings.writeEnabled(context, value);
+                    renderCurrentScreenSafely();
+                }));
+
+        rows.add(new GboardPatchesSettingsContract.ToggleRow(
+                "QR Auto-Enter",
+                "Automatically press Enter / Search / Go after filling scanned QR data.",
+                qrEnabled,
+                qrAutoEnter,
+                value -> com.smartworldarafath.gboardpro.extension.qrscanner.GboardQrScannerSettings.writeAutoEnterEnabled(context, value)));
+
+        rows.add(new GboardPatchesSettingsContract.ActionRow(
+                "Test QR Scanner",
+                "Open the camera QR code scanner now to test scanning & camera permission.",
+                true,
+                () -> com.smartworldarafath.gboardpro.extension.qrscanner.GboardQrScannerRuntime.launchScanner(context)));
+
         List<GboardPatchesSettingsContract.Section> sections =
                 new ArrayList<GboardPatchesSettingsContract.Section>();
         sections.add(new GboardPatchesSettingsContract.Section(

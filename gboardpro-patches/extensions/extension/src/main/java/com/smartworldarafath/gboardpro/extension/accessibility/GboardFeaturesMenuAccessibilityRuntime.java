@@ -29,7 +29,7 @@ public final class GboardFeaturesMenuAccessibilityRuntime {
         }
         try {
             GboardRamblerVerbatimAccessPointRuntime.syncAccessPoint(view.getContext());
-            GboardQrScannerAccessPointRuntime.syncAccessPoint(view.getContext());
+            GboardQrScannerAccessPointRuntime.ensurePanelButton(view);
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                 view.setAccessibilityPaneTitle(resolvePaneTitle(view));
             }
@@ -48,7 +48,7 @@ public final class GboardFeaturesMenuAccessibilityRuntime {
         }
         try {
             GboardRamblerVerbatimAccessPointRuntime.syncAccessPoint(view.getContext());
-            GboardQrScannerAccessPointRuntime.syncAccessPoint(view.getContext());
+            GboardQrScannerAccessPointRuntime.ensurePanelButton(view);
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                 if (view.getAccessibilityPaneTitle() == null) {
                     view.setAccessibilityPaneTitle(resolvePaneTitle(view));

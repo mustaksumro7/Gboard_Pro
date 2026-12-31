@@ -7,318 +7,233 @@
 package com.smartworldarafath.gboardpro.extension.qrscanner;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
-import android.graphics.drawable.Icon;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
 import android.os.Build;
 import android.util.Log;
-
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashSet;
-import java.util.List;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 /**
- * Publishes a dedicated QR Code Scanner button inside Gboard's keyboard toolbar and
- * features menu ({@code AccessPointsPanel}), matching the reflection contract used by
- * {@code GboardRamblerVerbatimAccessPointRuntime}.
+ * Injects a native-styled "QR Scan" pill button directly into Gboard's features panel
+ * ({@code AccessPointsPanelV2}, a {@link FrameLayout}) at the bottom-left opposite the
+ * edit pencil icon, bypassing version-specific obfuscated access-point filtering.
  */
 public final class GboardQrScannerAccessPointRuntime {
 
     private static final String TAG = "GboardProQR";
-    static final String ACCESS_POINT_ID = "gboard_pro_qr_scanner";
-    static final String LABEL_SHORT = "QR Scan";
-    private static final int MENU_HOLDER_ID_1883 = 0x7f0b2a6b;
-    private static final int MENU_HOLDER_ID_1841 = 0x7f0b2a4f;
-    private static final int DEFAULT_MENU_HOLDER_ID_18610 = 0x7f0b2a2f;
+    static final String BUTTON_TAG = "gboard_pro_qr_panel_btn";
+    private static final int ID_ACCESS_POINTS_PANEL_V2 = 0x7f0b0091;
 
-    private static final String[][] ACCESS_POINT_TARGETS = new String[][]{
-            {"mvd", "muy", "mvp"}, // Gboard 18.8.3
-            {"pzl", "pzg", "pzw"}, // Gboard 18.6.10
-            {"mmm", "mmh", "mmw"}, // Gboard 18.6.3
-            {"mtr", "mtm", "mub"}, // Gboard 18.5.3
-            {"mng", "mnb", "mnq"}, // Gboard 18.4.1
-    };
-
-    private static final String[] WIDGET_MODES_ENUM_TARGETS = new String[]{
-            "mkn", // Gboard 18.4.1
-            "pwu", // Gboard 18.6.x+
-    };
-
-    private static volatile Icon cachedIcon;
-    private static volatile ResolvedClasses cachedClasses;
-    private static volatile boolean resolutionAttempted;
-
-    private static final class ResolvedClasses {
-        final Class<?> defClass;
-        final Class<?> builderClass;
-        final Class<?> notifyClass;
-        final Method builderFactory;
-        final Method setId;
-        final Method setExtra;
-        final Method setOnClick;
-        final Method build;
-        final Method notifyUpdate;
-        final Field builderIconField;
-        final Field[] builderStringFields;
-
-        ResolvedClasses(
-                Class<?> defClass,
-                Class<?> builderClass,
-                Class<?> notifyClass,
-                Method builderFactory,
-                Method setId,
-                Method setExtra,
-                Method setOnClick,
-                Method build,
-                Method notifyUpdate,
-                Field builderIconField,
-                Field[] builderStringFields) {
-            this.defClass = defClass;
-            this.builderClass = builderClass;
-            this.notifyClass = notifyClass;
-            this.builderFactory = builderFactory;
-            this.setId = setId;
-            this.setExtra = setExtra;
-            this.setOnClick = setOnClick;
-            this.build = build;
-            this.notifyUpdate = notifyUpdate;
-            this.builderIconField = builderIconField;
-            this.builderStringFields = builderStringFields;
-        }
-    }
+    private static volatile Bitmap cachedIconDark;
+    private static volatile Bitmap cachedIconLight;
 
     private GboardQrScannerAccessPointRuntime() {
     }
 
+    /**
+     * Kept for call-site compatibility when only a {@link Context} is available (e.g.
+     * {@code onStartInputView}); actual button injection happens via {@link #ensurePanelButton(View)}.
+     */
     public static void syncAccessPoint(Context context) {
         if (context == null) {
             return;
         }
         GboardQrScannerRuntime.captureInputMethodService(context);
+    }
+
+    /**
+     * Finds {@code AccessPointsPanelV2} from any child/self view and inserts or updates the
+     * bottom-left "QR Scan" pill button cleanly without overlapping existing controls.
+     */
+    public static void ensurePanelButton(final View panelView) {
+        if (panelView == null) {
+            return;
+        }
+        GboardQrScannerRuntime.captureInputMethodService(panelView.getContext());
         try {
-            Context appContext = context.getApplicationContext();
-            if (appContext == null) {
-                appContext = context;
-            }
-            ResolvedClasses classes = resolveClasses(appContext.getClassLoader());
-            if (classes == null) {
-                Log.w(TAG, "resolveClasses returned null");
+            final FrameLayout panel = findPanelV2(panelView);
+            if (panel == null) {
                 return;
             }
-            boolean enabled = GboardQrScannerSettings.isEnabled(appContext);
-            Object accessPointDef = buildAccessPointDef(appContext, classes);
-            if (accessPointDef == null) {
-                Log.w(TAG, "buildAccessPointDef returned null");
-                return;
-            }
-            int holderId = resolveMenuHolderId(appContext, classes.defClass);
-            classes.notifyUpdate.invoke(
-                    null,
-                    accessPointDef,
-                    Boolean.valueOf(enabled),
-                    new int[]{0, holderId});
-            Log.i(TAG, "QR access point synced: enabled=" + enabled
-                    + ", holderIds=[0, 0x" + Integer.toHexString(holderId) + "]");
+            applyButtonToPanel(panel);
+            panel.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        applyButtonToPanel(panel);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
         } catch (Throwable t) {
-            Log.e(TAG, "syncAccessPoint failed", t);
+            Log.e(TAG, "ensurePanelButton failed", t);
         }
     }
 
-    private static Object buildAccessPointDef(
-            final Context appContext,
-            ResolvedClasses classes) throws Exception {
-        Object builder = classes.builderFactory.invoke(null);
-        classes.setId.invoke(builder, ACCESS_POINT_ID);
-        for (Field stringField : classes.builderStringFields) {
-            if (!ACCESS_POINT_ID.equals(stringField.get(builder))) {
-                stringField.set(builder, LABEL_SHORT);
-                break;
+    private static void applyButtonToPanel(final FrameLayout panel) {
+        final Context ctx = panel.getContext();
+        if (ctx == null) {
+            return;
+        }
+        boolean enabled = GboardQrScannerSettings.isEnabled(ctx);
+        View existing = panel.findViewWithTag(BUTTON_TAG);
+        if (!enabled) {
+            if (existing != null) {
+                existing.setVisibility(View.GONE);
             }
+            return;
         }
-        if (classes.builderIconField != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            classes.builderIconField.set(builder, getOrCreateIcon());
+        if (existing != null) {
+            styleButton(existing, ctx);
+            existing.setVisibility(View.VISIBLE);
+            existing.bringToFront();
+            return;
         }
-        classes.setExtra.invoke(builder, "highlighted", Boolean.FALSE);
-        for (String enumName : WIDGET_MODES_ENUM_TARGETS) {
-            try {
-                Class<?> enumClass = Class.forName(enumName, false, appContext.getClassLoader());
-                if (!enumClass.isEnum()) {
-                    continue;
-                }
-                Object[] constants = enumClass.getEnumConstants();
-                if (constants != null && constants.length > 0) {
-                    classes.setExtra.invoke(
-                            builder,
-                            "widget_modes",
-                            new HashSet<Object>(Arrays.asList(constants)));
-                    break;
-                }
-            } catch (Throwable t) {
-                Log.w(TAG, "widget_modes lookup skipped for " + enumName, t);
-            }
-        }
-        classes.setOnClick.invoke(builder, new Runnable() {
+
+        LinearLayout pill = new LinearLayout(ctx);
+        pill.setTag(BUTTON_TAG);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setClickable(true);
+        pill.setFocusable(true);
+        pill.setContentDescription("Scan QR Code");
+        pill.setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8));
+
+        ImageView icon = new ImageView(ctx);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(ctx, 18), dp(ctx, 18));
+        iconLp.rightMargin = dp(ctx, 6);
+        pill.addView(icon, iconLp);
+
+        TextView label = new TextView(ctx);
+        label.setText("QR Scan");
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        label.setSingleLine(true);
+        pill.addView(label, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        styleButton(pill, ctx);
+
+        pill.setOnClickListener(new View.OnClickListener() {
             @Override
-            public void run() {
-                GboardQrScannerRuntime.launchScanner(appContext);
+            public void onClick(View v) {
+                GboardQrScannerRuntime.captureInputMethodService(v.getContext());
+                GboardQrScannerRuntime.launchScanner(v.getContext());
             }
         });
-        return classes.build.invoke(builder);
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(ctx, 36),
+                Gravity.BOTTOM | Gravity.START);
+        lp.leftMargin = dp(ctx, 16);
+        lp.bottomMargin = dp(ctx, 10);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            pill.setElevation(dp(ctx, 2));
+        }
+
+        panel.addView(pill, lp);
+        pill.bringToFront();
+        Log.i(TAG, "Injected QR Scan pill button into AccessPointsPanelV2");
     }
 
-    private static int resolveMenuHolderId(Context context, Class<?> definitionClass) {
-        if ("mng".equals(definitionClass.getName())) {
-            return MENU_HOLDER_ID_1841;
+    private static void styleButton(View buttonView, Context ctx) {
+        if (!(buttonView instanceof LinearLayout)) {
+            return;
         }
-        if ("mvd".equals(definitionClass.getName())) {
-            return MENU_HOLDER_ID_1883;
+        LinearLayout pill = (LinearLayout) buttonView;
+        boolean dark = isNightMode(ctx);
+        int bgColor = dark ? 0xFF282D37 : 0xFFE3E8F1;
+        int strokeColor = dark ? 0x55A8C7FA : 0x551A73E8;
+        int fgColor = dark ? 0xFFE8EAED : 0xFF1F1F1F;
+        int rippleColor = dark ? 0x33A8C7FA : 0x221A73E8;
+
+        GradientDrawable shape = new GradientDrawable();
+        shape.setCornerRadius(dp(ctx, 18));
+        shape.setColor(bgColor);
+        shape.setStroke(dp(ctx, 1), strokeColor);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            pill.setBackground(new RippleDrawable(
+                    ColorStateList.valueOf(rippleColor), shape, null));
+        } else {
+            pill.setBackground(shape);
         }
+
+        if (pill.getChildCount() >= 2) {
+            View c0 = pill.getChildAt(0);
+            View c1 = pill.getChildAt(1);
+            if (c0 instanceof ImageView) {
+                ((ImageView) c0).setImageBitmap(getOrCreateIcon(dark ? Color.WHITE : 0xFF1F1F1F, dark));
+            }
+            if (c1 instanceof TextView) {
+                ((TextView) c1).setTextColor(fgColor);
+            }
+        }
+    }
+
+    private static FrameLayout findPanelV2(View view) {
+        if (isPanelV2(view)) {
+            return (FrameLayout) view;
+        }
+        ViewParent parent = view.getParent();
+        int guard = 0;
+        while (parent != null && guard < 12) {
+            if (parent instanceof View && isPanelV2((View) parent)) {
+                return (FrameLayout) parent;
+            }
+            parent = parent.getParent();
+            guard++;
+        }
+        View root = view.getRootView();
+        if (root != null) {
+            View found = root.findViewById(ID_ACCESS_POINTS_PANEL_V2);
+            if (found instanceof FrameLayout) {
+                return (FrameLayout) found;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isPanelV2(View view) {
+        if (!(view instanceof FrameLayout)) {
+            return false;
+        }
+        if (view.getId() == ID_ACCESS_POINTS_PANEL_V2) {
+            return true;
+        }
+        String name = view.getClass().getName();
+        return name.endsWith("AccessPointsPanelV2");
+    }
+
+    private static boolean isNightMode(Context ctx) {
         try {
-            int resolved = context.getResources().getIdentifier(
-                    "access_points_menu", "id", context.getPackageName());
-            if (resolved != 0) {
-                return resolved;
-            }
+            int mask = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            return mask == Configuration.UI_MODE_NIGHT_YES;
         } catch (Throwable ignored) {
+            return true;
         }
-        return DEFAULT_MENU_HOLDER_ID_18610;
     }
 
-    private static ResolvedClasses resolveClasses(ClassLoader classLoader) {
-        if (cachedClasses != null) {
-            return cachedClasses;
-        }
-        if (resolutionAttempted || classLoader == null) {
-            return null;
-        }
-        resolutionAttempted = true;
-        for (String[] target : ACCESS_POINT_TARGETS) {
-            try {
-                Class<?> defClass = Class.forName(target[0], false, classLoader);
-                Class<?> builderClass = Class.forName(target[1], false, classLoader);
-                Class<?> notifyClass = Class.forName(target[2], false, classLoader);
-
-                Method builderFactory = findNoArgStaticMethod(defClass, builderClass);
-                Method build = findNoArgMethod(builderClass, defClass);
-                Method setId = findMethod(builderClass, String.class);
-                Method setExtra = findMethod(builderClass, String.class, Object.class);
-                Method setOnClick = findMethod(builderClass, Runnable.class);
-                Method notifyUpdate = findStaticNotifyMethod(notifyClass, defClass);
-
-                if (builderFactory == null || build == null || setId == null
-                        || setExtra == null || setOnClick == null || notifyUpdate == null) {
-                    continue;
-                }
-
-                Field[] iconFields = findFieldsByType(builderClass, Icon.class);
-                Field iconField = iconFields.length > 0 ? iconFields[0] : null;
-                Field[] stringFields = findFieldsByType(builderClass, String.class);
-
-                ResolvedClasses resolved = new ResolvedClasses(
-                        defClass,
-                        builderClass,
-                        notifyClass,
-                        builderFactory,
-                        setId,
-                        setExtra,
-                        setOnClick,
-                        build,
-                        notifyUpdate,
-                        iconField,
-                        stringFields);
-                cachedClasses = resolved;
-                return resolved;
-            } catch (Throwable ignored) {
-            }
-        }
-        return null;
-    }
-
-    private static Method findNoArgStaticMethod(Class<?> owner, Class<?> returnType) {
-        for (Method m : owner.getDeclaredMethods()) {
-            if (Modifier.isStatic(m.getModifiers())
-                    && m.getParameterTypes().length == 0
-                    && m.getReturnType() == returnType) {
-                m.setAccessible(true);
-                return m;
-            }
-        }
-        return null;
-    }
-
-    private static Method findNoArgMethod(Class<?> owner, Class<?> returnType) {
-        for (Method m : owner.getDeclaredMethods()) {
-            if (!Modifier.isStatic(m.getModifiers())
-                    && m.getParameterTypes().length == 0
-                    && m.getReturnType() == returnType) {
-                m.setAccessible(true);
-                return m;
-            }
-        }
-        return null;
-    }
-
-    private static Method findMethod(Class<?> owner, Class<?>... paramTypes) {
-        for (Method m : owner.getDeclaredMethods()) {
-            if (Modifier.isStatic(m.getModifiers()) || m.getReturnType() != void.class) {
-                continue;
-            }
-            Class<?>[] params = m.getParameterTypes();
-            if (params.length != paramTypes.length) {
-                continue;
-            }
-            boolean match = true;
-            for (int i = 0; i < params.length; i++) {
-                if (params[i] != paramTypes[i]) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) {
-                m.setAccessible(true);
-                return m;
-            }
-        }
-        return null;
-    }
-
-    private static Method findStaticNotifyMethod(Class<?> notifyClass, Class<?> defClass) {
-        for (Method m : notifyClass.getDeclaredMethods()) {
-            if (!Modifier.isStatic(m.getModifiers()) || m.getReturnType() != void.class) {
-                continue;
-            }
-            Class<?>[] params = m.getParameterTypes();
-            if (params.length == 3
-                    && params[0] == defClass
-                    && params[1] == boolean.class
-                    && params[2] == int[].class) {
-                m.setAccessible(true);
-                return m;
-            }
-        }
-        return null;
-    }
-
-    private static Field[] findFieldsByType(Class<?> owner, Class<?> fieldType) {
-        List<Field> matches = new ArrayList<>();
-        for (Field f : owner.getDeclaredFields()) {
-            if (!Modifier.isStatic(f.getModifiers()) && f.getType() == fieldType) {
-                f.setAccessible(true);
-                matches.add(f);
-            }
-        }
-        return matches.toArray(new Field[0]);
-    }
-
-    private static Icon getOrCreateIcon() {
-        Icon existing = cachedIcon;
+    private static Bitmap getOrCreateIcon(int color, boolean dark) {
+        Bitmap existing = dark ? cachedIconDark : cachedIconLight;
         if (existing != null) {
             return existing;
         }
@@ -326,29 +241,30 @@ public final class GboardQrScannerAccessPointRuntime {
         Canvas canvas = new Canvas(bitmap);
 
         Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-        stroke.setColor(Color.WHITE);
+        stroke.setColor(color);
         stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(4.5f);
+        stroke.setStrokeWidth(5f);
 
         Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        fill.setColor(Color.WHITE);
+        fill.setColor(color);
         fill.setStyle(Paint.Style.FILL);
 
-        // Top-left, top-right, bottom-left QR finder squares
-        drawFinderBox(canvas, stroke, fill, 12f, 12f, 20f);
-        drawFinderBox(canvas, stroke, fill, 40f, 12f, 20f);
-        drawFinderBox(canvas, stroke, fill, 12f, 40f, 20f);
+        drawFinderBox(canvas, stroke, fill, 10f, 10f, 22f);
+        drawFinderBox(canvas, stroke, fill, 40f, 10f, 22f);
+        drawFinderBox(canvas, stroke, fill, 10f, 40f, 22f);
 
-        // Bottom-right QR data modules
-        canvas.drawRoundRect(new RectF(40f, 40f, 48f, 48f), 1.5f, 1.5f, fill);
-        canvas.drawRoundRect(new RectF(52f, 40f, 60f, 48f), 1.5f, 1.5f, fill);
-        canvas.drawRoundRect(new RectF(46f, 48f, 54f, 54f), 1.5f, 1.5f, fill);
-        canvas.drawRoundRect(new RectF(40f, 54f, 48f, 60f), 1.5f, 1.5f, fill);
-        canvas.drawRoundRect(new RectF(54f, 52f, 60f, 60f), 1.5f, 1.5f, fill);
+        canvas.drawRoundRect(new RectF(40f, 40f, 49f, 49f), 1.5f, 1.5f, fill);
+        canvas.drawRoundRect(new RectF(53f, 40f, 62f, 49f), 1.5f, 1.5f, fill);
+        canvas.drawRoundRect(new RectF(46f, 49f, 55f, 55f), 1.5f, 1.5f, fill);
+        canvas.drawRoundRect(new RectF(40f, 54f, 49f, 62f), 1.5f, 1.5f, fill);
+        canvas.drawRoundRect(new RectF(53f, 53f, 62f, 62f), 1.5f, 1.5f, fill);
 
-        Icon created = Icon.createWithBitmap(bitmap);
-        cachedIcon = created;
-        return created;
+        if (dark) {
+            cachedIconDark = bitmap;
+        } else {
+            cachedIconLight = bitmap;
+        }
+        return bitmap;
     }
 
     private static void drawFinderBox(
@@ -359,7 +275,7 @@ public final class GboardQrScannerAccessPointRuntime {
             float top,
             float size) {
         canvas.drawRoundRect(new RectF(left, top, left + size, top + size), 3f, 3f, stroke);
-        float inset = 6f;
+        float inset = 6.5f;
         canvas.drawRoundRect(
                 new RectF(left + inset, top + inset, left + size - inset, top + size - inset),
                 1.5f,
@@ -367,9 +283,13 @@ public final class GboardQrScannerAccessPointRuntime {
                 fill);
     }
 
+    private static int dp(Context ctx, int value) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, value, ctx.getResources().getDisplayMetrics()));
+    }
+
     static void resetForTesting() {
-        cachedIcon = null;
-        cachedClasses = null;
-        resolutionAttempted = false;
+        cachedIconDark = null;
+        cachedIconLight = null;
     }
 }
