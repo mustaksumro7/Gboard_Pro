@@ -34,6 +34,8 @@ internal enum class RuntimeCallId(internal val encodedAbi: String) {
     SCREENSHOT_CLIPBOARD_SHOULD_IMPORT("Lcom/smartworldarafath/gboardpro/extension/clipboard/GboardScreenshotClipboardRuntime;->shouldImport(Landroid/content/Context;Landroid/net/Uri;Ljava/lang/String;)Z"),
     FEATURES_MENU_ACCESSIBILITY_ON_INFLATE("Lcom/smartworldarafath/gboardpro/extension/accessibility/GboardFeaturesMenuAccessibilityRuntime;->onAccessPointsPanelInflated(Landroid/view/View;)V"),
     FEATURES_MENU_ACCESSIBILITY_ON_VISIBILITY_CHANGED("Lcom/smartworldarafath/gboardpro/extension/accessibility/GboardFeaturesMenuAccessibilityRuntime;->onAccessPointsPanelVisibilityChanged(Landroid/view/View;)V"),
+    QR_SCANNER_ON_IMS_START_INPUT_VIEW("Lcom/smartworldarafath/gboardpro/extension/qrscanner/GboardQrScannerRuntime;->onImsStartInputView(Landroid/inputmethodservice/InputMethodService;Landroid/view/inputmethod/EditorInfo;)V"),
+    QR_SCANNER_ON_IMS_WINDOW_SHOWN("Lcom/smartworldarafath/gboardpro/extension/qrscanner/GboardQrScannerRuntime;->onImsWindowShown(Landroid/inputmethodservice/InputMethodService;)V"),
     CLIPBOARD_HISTORY_RUNTIME_CONFIGURE_SLIDER("Lcom/smartworldarafath/gboardpro/extension/clipboard/GboardClipboardHistoryRuntime;->configureClipboardHistorySlider(Ljava/lang/Object;Landroid/content/Context;)V"),
     CLIPBOARD_CLEAR_RUNTIME_CONFIGURE("Lcom/smartworldarafath/gboardpro/extension/clipboard/GboardClipboardClearRuntime;->configure(Ljava/lang/String;)V"),
     CLIPBOARD_CLEAR_RUNTIME_ON_ACTIVATED("Lcom/smartworldarafath/gboardpro/extension/clipboard/GboardClipboardClearRuntime;->onClipboardActivated(Ljava/lang/Object;Landroid/view/View;)V"),

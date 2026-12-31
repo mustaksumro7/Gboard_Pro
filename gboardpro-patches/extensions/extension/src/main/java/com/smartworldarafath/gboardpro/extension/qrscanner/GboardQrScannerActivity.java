@@ -19,6 +19,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.graphics.drawable.GradientDrawable;
@@ -29,6 +30,7 @@ import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
 import android.media.ImageReader;
@@ -43,6 +45,7 @@ import android.util.Log;
 import android.util.Size;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
@@ -67,7 +70,6 @@ import com.google.zxing.common.HybridBinarizer;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
@@ -76,12 +78,9 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Lightweight, fully offline Camera2 + ZXing QR code scanner activity launched directly
- * from Gboard Pro's keyboard features menu or Advanced settings.
- *
- * <p>Uses strict {@link BarcodeFormat#QR_CODE} decoding with two-frame confirmation so stray
- * background textures can never auto-close the camera, and keeps the camera screen open with
- * an inline Retry button instead of closing on transient Camera2 errors.</p>
+ * Offline Camera2 + ZXing 2D QR/DataMatrix/Aztec scanner with center-crop + full-frame
+ * decoding, normal & inverted polarity support, Hybrid & GlobalHistogram binarizers,
+ * tap-to-focus, periodic autofocus nudge, 1x/2x zoom, torch toggle, and two-frame confirmation.
  */
 public class GboardQrScannerActivity extends Activity {
 
@@ -89,13 +88,18 @@ public class GboardQrScannerActivity extends Activity {
     private static final int REQUEST_CAMERA_PERMISSION = 4109;
     private static final int TARGET_PREVIEW_WIDTH = 1280;
     private static final int TARGET_PREVIEW_HEIGHT = 720;
+    private static final long AUTOFOCUS_PULSE_MS = 2_400L;
 
-    // Strict QR_CODE only to eliminate 1D barcode false positives from walls/shadows/fabric.
-    private static final List<BarcodeFormat> SUPPORTED_FORMATS =
-            Collections.singletonList(BarcodeFormat.QR_CODE);
+    // 2D matrix codes only: strong finder/ECC eliminates 1D barcode false positives.
+    private static final List<BarcodeFormat> SUPPORTED_FORMATS = Arrays.asList(
+            BarcodeFormat.QR_CODE,
+            BarcodeFormat.DATA_MATRIX,
+            BarcodeFormat.AZTEC
+    );
 
     private TextureView textureView;
     private TextView torchButton;
+    private TextView zoomPill;
     private TextView autoEnterPill;
     private TextView statusLabel;
     private TextView retryButton;
@@ -110,10 +114,14 @@ public class GboardQrScannerActivity extends Activity {
     private CaptureRequest.Builder previewRequestBuilder;
     private ImageReader imageReader;
     private Size previewSize = new Size(TARGET_PREVIEW_WIDTH, TARGET_PREVIEW_HEIGHT);
+    private Rect activeArraySize;
+    private float maxDigitalZoom = 1f;
+    private boolean zoom2xEnabled;
     private String selectedCameraId;
     private boolean hasFlashUnit;
     private boolean supportsContinuousAf;
     private boolean supportsAutoAf;
+    private int maxAfRegions;
     private boolean torchEnabled;
     private int sensorOrientation = 90;
     private boolean permissionRequested;
@@ -127,7 +135,19 @@ public class GboardQrScannerActivity extends Activity {
     private byte[] captureBuffer;
     private byte[] decodeBuffer;
     private byte[] rotatedBuffer;
-    private int frameCounter;
+
+    private final Runnable autofocusPulseRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (hasResult.get() || cameraDevice == null || captureSession == null) {
+                return;
+            }
+            triggerFocusMetering(null);
+            if (cameraHandler != null) {
+                cameraHandler.postDelayed(this, AUTOFOCUS_PULSE_MS);
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -148,6 +168,7 @@ public class GboardQrScannerActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        GboardQrScannerRuntime.setScannerVisible(true);
         updateAutoEnterPill();
         startBackgroundThreads();
         if (!hasCameraPermission()) {
@@ -170,6 +191,8 @@ public class GboardQrScannerActivity extends Activity {
 
     @Override
     protected void onPause() {
+        GboardQrScannerRuntime.setScannerVisible(false);
+        stopAutofocusPulse();
         closeCamera();
         stopBackgroundThreads();
         super.onPause();
@@ -195,7 +218,9 @@ public class GboardQrScannerActivity extends Activity {
                 textureView.setSurfaceTextureListener(surfaceTextureListener);
             }
         } else {
-            showStatusError("Camera permission denied. Allow Camera in App Settings.", "Grant Permission");
+            showStatusError(
+                    "Camera permission denied. Allow Camera in App Settings.",
+                    "Grant Permission");
         }
     }
 
@@ -205,11 +230,22 @@ public class GboardQrScannerActivity extends Activity {
         overridePendingTransition(0, 0);
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private View buildContentView() {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
 
         textureView = new TextureView(this);
+        textureView.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                    triggerFocusMetering(event);
+                    setStatusText("Focusing...");
+                }
+                return false;
+            }
+        });
         root.addView(textureView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -257,11 +293,11 @@ public class GboardQrScannerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP));
 
-        // Bottom status + Retry + Auto-Enter toggle pill
+        // Bottom status + Retry + controls row
         LinearLayout bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.VERTICAL);
         bottomBar.setGravity(Gravity.CENTER_HORIZONTAL);
-        bottomBar.setPadding(dp(24), dp(12), dp(24), dp(48));
+        bottomBar.setPadding(dp(24), dp(12), dp(24), dp(44));
 
         statusLabel = new TextView(this);
         statusLabel.setText("Starting camera...");
@@ -307,6 +343,29 @@ public class GboardQrScannerActivity extends Activity {
         retryParams.bottomMargin = dp(12);
         bottomBar.addView(retryButton, retryParams);
 
+        LinearLayout pillsRow = new LinearLayout(this);
+        pillsRow.setOrientation(LinearLayout.HORIZONTAL);
+        pillsRow.setGravity(Gravity.CENTER);
+
+        zoomPill = new TextView(this);
+        zoomPill.setText("1x");
+        zoomPill.setTextColor(Color.WHITE);
+        zoomPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        zoomPill.setPadding(dp(16), dp(10), dp(16), dp(10));
+        zoomPill.setVisibility(View.GONE);
+        updateZoomPill();
+        zoomPill.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleZoom();
+            }
+        });
+        LinearLayout.LayoutParams zoomLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        zoomLp.rightMargin = dp(10);
+        pillsRow.addView(zoomPill, zoomLp);
+
         autoEnterPill = new TextView(this);
         autoEnterPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         autoEnterPill.setPadding(dp(18), dp(10), dp(18), dp(10));
@@ -319,7 +378,11 @@ public class GboardQrScannerActivity extends Activity {
                 updateAutoEnterPill();
             }
         });
-        bottomBar.addView(autoEnterPill, new LinearLayout.LayoutParams(
+        pillsRow.addView(autoEnterPill, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        bottomBar.addView(pillsRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -359,6 +422,21 @@ public class GboardQrScannerActivity extends Activity {
             bg.setStroke(dp(1), 0x88FFFFFF);
         }
         autoEnterPill.setBackground(bg);
+    }
+
+    private void updateZoomPill() {
+        if (zoomPill == null) {
+            return;
+        }
+        zoomPill.setText(zoom2xEnabled ? "2x" : "1x");
+        zoomPill.setTextColor(zoom2xEnabled ? Color.BLACK : Color.WHITE);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(20));
+        bg.setColor(zoom2xEnabled ? 0xFFA8C7FA : 0x66000000);
+        if (!zoom2xEnabled) {
+            bg.setStroke(dp(1), 0x88FFFFFF);
+        }
+        zoomPill.setBackground(bg);
     }
 
     private void setStatusText(final String text) {
@@ -458,6 +536,13 @@ public class GboardQrScannerActivity extends Activity {
             Boolean flashAvailable = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
             hasFlashUnit = Boolean.TRUE.equals(flashAvailable);
 
+            activeArraySize = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            Float maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+            maxDigitalZoom = maxZoom != null ? maxZoom : 1f;
+
+            Integer regions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+            maxAfRegions = regions != null ? regions : 0;
+
             int[] afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
             supportsContinuousAf = containsInt(afModes, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             supportsAutoAf = containsInt(afModes, CaptureRequest.CONTROL_AF_MODE_AUTO);
@@ -473,11 +558,15 @@ public class GboardQrScannerActivity extends Activity {
                         map.getOutputSizes(ImageFormat.YUV_420_888));
             }
 
+            final boolean showZoom = activeArraySize != null && maxDigitalZoom >= 2.0f;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
                     if (torchButton != null) {
                         torchButton.setVisibility(hasFlashUnit ? View.VISIBLE : View.INVISIBLE);
+                    }
+                    if (zoomPill != null) {
+                        zoomPill.setVisibility(showZoom ? View.VISIBLE : View.GONE);
                     }
                     configureTransform(viewWidth, viewHeight);
                 }
@@ -519,10 +608,6 @@ public class GboardQrScannerActivity extends Activity {
         return fallback;
     }
 
-    /**
-     * Chooses a size supported by both {@link SurfaceTexture} preview and {@link ImageFormat#YUV_420_888}
-     * analysis to avoid Camera2 session configuration failures on strict OEM HALs.
-     */
     private Size chooseOptimalSize(Size[] previewChoices, Size[] yuvChoices) {
         if (previewChoices == null || previewChoices.length == 0) {
             return new Size(TARGET_PREVIEW_WIDTH, TARGET_PREVIEW_HEIGHT);
@@ -617,7 +702,6 @@ public class GboardQrScannerActivity extends Activity {
                 cameraDevice = null;
             }
             Log.e(TAG, "CameraDevice.onError: " + error);
-            // Never auto-close the Activity on camera error; let the user see it and retry.
             showStatusError("Camera error (" + error + "). Tap Retry.", "Retry Camera");
         }
     };
@@ -656,6 +740,7 @@ public class GboardQrScannerActivity extends Activity {
                         CaptureRequest.FLASH_MODE,
                         torchEnabled ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
             }
+            applyZoomCrop(previewRequestBuilder);
 
             cameraDevice.createCaptureSession(
                     Arrays.asList(previewSurface, readerSurface),
@@ -672,7 +757,8 @@ public class GboardQrScannerActivity extends Activity {
                                         null,
                                         cameraHandler);
                                 scanConfirmation.reset();
-                                setStatusText("Point camera at a QR code");
+                                setStatusText("Point camera at a QR code (tap to focus)");
+                                startAutofocusPulse();
                             } catch (Throwable t) {
                                 Log.e(TAG, "Failed to start preview", t);
                                 showStatusError("Preview failed: " + safeMsg(t), "Retry Camera");
@@ -689,6 +775,36 @@ public class GboardQrScannerActivity extends Activity {
         } catch (Throwable t) {
             Log.e(TAG, "createPreviewSession failed", t);
             showStatusError("Camera session error: " + safeMsg(t), "Retry Camera");
+        }
+    }
+
+    private void applyZoomCrop(CaptureRequest.Builder builder) {
+        if (builder == null || activeArraySize == null) {
+            return;
+        }
+        float zoom = (zoom2xEnabled && maxDigitalZoom >= 2.0f) ? 2.0f : 1.0f;
+        int cropW = Math.round(activeArraySize.width() / zoom);
+        int cropH = Math.round(activeArraySize.height() / zoom);
+        int left = activeArraySize.left + (activeArraySize.width() - cropW) / 2;
+        int top = activeArraySize.top + (activeArraySize.height() - cropH) / 2;
+        builder.set(CaptureRequest.SCALER_CROP_REGION, new Rect(left, top, left + cropW, top + cropH));
+    }
+
+    private void toggleZoom() {
+        if (activeArraySize == null || maxDigitalZoom < 2.0f
+                || captureSession == null || previewRequestBuilder == null) {
+            return;
+        }
+        zoom2xEnabled = !zoom2xEnabled;
+        updateZoomPill();
+        try {
+            applyZoomCrop(previewRequestBuilder);
+            captureSession.setRepeatingRequest(
+                    previewRequestBuilder.build(),
+                    null,
+                    cameraHandler);
+        } catch (Throwable t) {
+            Log.w(TAG, "toggleZoom failed", t);
         }
     }
 
@@ -717,11 +833,94 @@ public class GboardQrScannerActivity extends Activity {
         }
     }
 
-    /**
-     * Copies only the Y luminance plane on the camera thread and immediately releases the
-     * {@link Image} so Camera2 buffers never stall, then dispatches ZXing decoding onto
-     * {@link #decodeHandler}.
-     */
+    private void triggerFocusMetering(MotionEvent event) {
+        if (captureSession == null || previewRequestBuilder == null || cameraHandler == null) {
+            return;
+        }
+        if (!supportsAutoAf && !supportsContinuousAf) {
+            return;
+        }
+        cameraHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (captureSession == null || previewRequestBuilder == null) {
+                        return;
+                    }
+                    if (activeArraySize != null && maxAfRegions > 0) {
+                        int rw = activeArraySize.width() / 4;
+                        int rh = activeArraySize.height() / 4;
+                        int cx = activeArraySize.centerX();
+                        int cy = activeArraySize.centerY();
+                        if (event != null && textureView != null
+                                && textureView.getWidth() > 0 && textureView.getHeight() > 0) {
+                            float nx = Math.max(0.15f, Math.min(0.85f, event.getX() / textureView.getWidth()));
+                            float ny = Math.max(0.15f, Math.min(0.85f, event.getY() / textureView.getHeight()));
+                            cx = activeArraySize.left + Math.round(ny * activeArraySize.width());
+                            cy = activeArraySize.top + Math.round((1f - nx) * activeArraySize.height());
+                        }
+                        int left = Math.max(activeArraySize.left, cx - rw / 2);
+                        int top = Math.max(activeArraySize.top, cy - rh / 2);
+                        int w = Math.min(rw, activeArraySize.right - left);
+                        int h = Math.min(rh, activeArraySize.bottom - top);
+                        if (w > 0 && h > 0) {
+                            previewRequestBuilder.set(
+                                    CaptureRequest.CONTROL_AF_REGIONS,
+                                    new MeteringRectangle[]{new MeteringRectangle(left, top, w, h, 1000)});
+                        }
+                    }
+                    previewRequestBuilder.set(
+                            CaptureRequest.CONTROL_AF_TRIGGER,
+                            CameraMetadata.CONTROL_AF_TRIGGER_START);
+                    captureSession.capture(previewRequestBuilder.build(), null, cameraHandler);
+                    previewRequestBuilder.set(
+                            CaptureRequest.CONTROL_AF_TRIGGER,
+                            CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
+                    if (event != null && supportsContinuousAf && cameraHandler != null) {
+                        cameraHandler.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    if (captureSession == null || previewRequestBuilder == null || hasResult.get()) {
+                                        return;
+                                    }
+                                    previewRequestBuilder.set(
+                                            CaptureRequest.CONTROL_AF_TRIGGER,
+                                            CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);
+                                    captureSession.capture(previewRequestBuilder.build(), null, cameraHandler);
+                                    previewRequestBuilder.set(
+                                            CaptureRequest.CONTROL_AF_TRIGGER,
+                                            CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
+                                    previewRequestBuilder.set(
+                                            CaptureRequest.CONTROL_AF_MODE,
+                                            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                                    captureSession.setRepeatingRequest(
+                                            previewRequestBuilder.build(), null, cameraHandler);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }, 1_500L);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private void startAutofocusPulse() {
+        stopAutofocusPulse();
+        // Do not spam AF triggers when CONTINUOUS_PICTURE is active (causes focus hunting on some HALs).
+        if (!supportsContinuousAf && supportsAutoAf && cameraHandler != null) {
+            cameraHandler.postDelayed(autofocusPulseRunnable, AUTOFOCUS_PULSE_MS);
+        }
+    }
+
+    private void stopAutofocusPulse() {
+        if (cameraHandler != null) {
+            cameraHandler.removeCallbacks(autofocusPulseRunnable);
+        }
+    }
+
     private final ImageReader.OnImageAvailableListener onImageAvailableListener =
             new ImageReader.OnImageAvailableListener() {
                 @Override
@@ -750,26 +949,27 @@ public class GboardQrScannerActivity extends Activity {
                         if (captureBuffer == null || captureBuffer.length < needed) {
                             captureBuffer = new byte[needed];
                         }
-                        GboardQrScannerRuntime.extractYPlane(
+                        boolean copied = GboardQrScannerRuntime.extractYPlane(
                                 buffer, width, height, rowStride, pixelStride, captureBuffer);
+                        image.close();
+                        image = null;
 
-                        // Swap buffer so camera thread never overwrites bytes while ZXing decodes.
-                        final byte[] frameData;
+                        if (!copied) {
+                            isDecodingFrame.set(false);
+                            return;
+                        }
+
                         if (decodeBuffer == null || decodeBuffer.length < needed) {
                             decodeBuffer = new byte[needed];
                         }
                         System.arraycopy(captureBuffer, 0, decodeBuffer, 0, needed);
-                        frameData = decodeBuffer;
-                        final int frameIndex = frameCounter++;
-
-                        image.close();
-                        image = null;
+                        final byte[] frameData = decodeBuffer;
 
                         decodeHandler.post(new Runnable() {
                             @Override
                             public void run() {
                                 try {
-                                    decodeFrame(frameData, width, height, frameIndex);
+                                    decodeFrame(frameData, width, height);
                                 } catch (Throwable t) {
                                     Log.w(TAG, "Frame decode error", t);
                                 } finally {
@@ -788,34 +988,31 @@ public class GboardQrScannerActivity extends Activity {
                 }
             };
 
-    private void decodeFrame(byte[] yData, int width, int height, int frameIndex) {
+    private void decodeFrame(byte[] yData, int width, int height) {
         if (hasResult.get()) {
             return;
         }
-        boolean checkInverted = (frameIndex % 3) == 2;
-
-        // First try upright/landscape frame, then rotated portrait frame (common on Android).
-        String decoded = tryDecodeVariants(yData, width, height, checkInverted);
+        // Try upright frame (center crop then full), then rotated portrait frame.
+        String decoded = tryDecodeRegionAndFull(yData, width, height);
         if (decoded == null && (sensorOrientation == 90 || sensorOrientation == 270)) {
             int needed = width * height;
             if (rotatedBuffer == null || rotatedBuffer.length < needed) {
                 rotatedBuffer = new byte[needed];
             }
             GboardQrScannerRuntime.rotate90CW(yData, width, height, rotatedBuffer);
-            decoded = tryDecodeVariants(rotatedBuffer, height, width, checkInverted);
+            decoded = tryDecodeRegionAndFull(rotatedBuffer, height, width);
         }
-
         if (decoded == null) {
             return;
         }
 
-        // Require 2 matching reads within 1.8s so noise can never auto-close the camera.
         if (!scanConfirmation.accept(decoded, SystemClock.elapsedRealtime())) {
             setStatusText("Hold steady — reading QR...");
             return;
         }
 
         if (hasResult.compareAndSet(false, true)) {
+            stopAutofocusPulse();
             final String finalText = decoded.trim();
             final String preview = finalText.length() > 36
                     ? finalText.substring(0, 36) + "..."
@@ -828,6 +1025,7 @@ public class GboardQrScannerActivity extends Activity {
                             GboardQrScannerActivity.this,
                             "QR Scanned: " + preview,
                             Toast.LENGTH_SHORT).show();
+                    GboardQrScannerRuntime.setScannerVisible(false);
                     GboardQrScannerRuntime.onQrScanned(GboardQrScannerActivity.this, finalText);
                     finish();
                 }
@@ -835,9 +1033,26 @@ public class GboardQrScannerActivity extends Activity {
         }
     }
 
-    private String tryDecodeVariants(byte[] data, int width, int height, boolean checkInverted) {
-        PlanarYUVLuminanceSource source = new PlanarYUVLuminanceSource(
+    private String tryDecodeRegionAndFull(byte[] data, int width, int height) {
+        // 1. Center square crop (76% of shortest side): boosts accuracy on small/dense QRs.
+        int cropSize = Math.round(Math.min(width, height) * 0.76f);
+        if (cropSize >= 120 && cropSize < Math.max(width, height)) {
+            int left = (width - cropSize) / 2;
+            int top = (height - cropSize) / 2;
+            PlanarYUVLuminanceSource crop = new PlanarYUVLuminanceSource(
+                    data, width, height, left, top, cropSize, cropSize, false);
+            String hit = tryAllBinarizers(crop);
+            if (hit != null) {
+                return hit;
+            }
+        }
+        // 2. Full frame fallback (giant or slightly off-center QR codes).
+        PlanarYUVLuminanceSource full = new PlanarYUVLuminanceSource(
                 data, width, height, 0, 0, width, height, false);
+        return tryAllBinarizers(full);
+    }
+
+    private String tryAllBinarizers(LuminanceSource source) {
         String text = decodeWithReader(new BinaryBitmap(new HybridBinarizer(source)));
         if (text != null) {
             return text;
@@ -846,20 +1061,18 @@ public class GboardQrScannerActivity extends Activity {
         if (text != null) {
             return text;
         }
-        if (checkInverted) {
-            LuminanceSource inverted = source.invert();
-            text = decodeWithReader(new BinaryBitmap(new HybridBinarizer(inverted)));
-            if (text != null) {
-                return text;
-            }
+        LuminanceSource inverted = source.invert();
+        text = decodeWithReader(new BinaryBitmap(new HybridBinarizer(inverted)));
+        if (text != null) {
+            return text;
         }
-        return null;
+        return decodeWithReader(new BinaryBitmap(new GlobalHistogramBinarizer(inverted)));
     }
 
     private String decodeWithReader(BinaryBitmap bitmap) {
         try {
             Result result = qrReader.decodeWithState(bitmap);
-            if (result != null && result.getBarcodeFormat() == BarcodeFormat.QR_CODE) {
+            if (result != null && SUPPORTED_FORMATS.contains(result.getBarcodeFormat())) {
                 String text = result.getText();
                 if (text != null && !text.trim().isEmpty()) {
                     return text;
@@ -879,6 +1092,7 @@ public class GboardQrScannerActivity extends Activity {
         MultiFormatReader reader = new MultiFormatReader();
         Map<DecodeHintType, Object> hints = new EnumMap<>(DecodeHintType.class);
         hints.put(DecodeHintType.POSSIBLE_FORMATS, SUPPORTED_FORMATS);
+        hints.put(DecodeHintType.CHARACTER_SET, "UTF-8");
         hints.put(DecodeHintType.TRY_HARDER, Boolean.TRUE);
         reader.setHints(hints);
         return reader;
@@ -984,9 +1198,6 @@ public class GboardQrScannerActivity extends Activity {
                 TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
     }
 
-    /**
-     * Draws a dimmed mask outside the rounded square QR targeting box with Material-style corners.
-     */
     private final class ViewfinderOverlay extends View {
         private final Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint clearPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1023,22 +1234,18 @@ public class GboardQrScannerActivity extends Activity {
             canvas.drawRoundRect(box, radius, radius, clearPaint);
 
             cornerPath.reset();
-            // Top-left
             cornerPath.moveTo(left, top + len);
             cornerPath.lineTo(left, top + radius);
             cornerPath.quadTo(left, top, left + radius, top);
             cornerPath.lineTo(left + len, top);
-            // Top-right
             cornerPath.moveTo(right - len, top);
             cornerPath.lineTo(right - radius, top);
             cornerPath.quadTo(right, top, right, top + radius);
             cornerPath.lineTo(right, top + len);
-            // Bottom-right
             cornerPath.moveTo(right, bottom - len);
             cornerPath.lineTo(right, bottom - radius);
             cornerPath.quadTo(right, bottom, right - radius, bottom);
             cornerPath.lineTo(right - len, bottom);
-            // Bottom-left
             cornerPath.moveTo(left + len, bottom);
             cornerPath.lineTo(left + radius, bottom);
             cornerPath.quadTo(left, bottom, left, bottom - radius);

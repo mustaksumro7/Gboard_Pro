@@ -23,29 +23,42 @@ import android.widget.Toast;
 
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Coordinates launching {@link GboardQrScannerActivity} from the keyboard toolbar and
- * committing the scanned QR value (with optional automatic Enter / editor action) back into
- * the active {@link InputConnection}.
+ * Coordinates launching {@link GboardQrScannerActivity} and reliably committing scanned QR
+ * values (plus optional Enter / editor action) into the active {@link InputConnection}.
  */
 public final class GboardQrScannerRuntime {
 
     private static final String TAG = "GboardProQR";
     static final long PENDING_SCAN_TTL_MS = 15_000L;
-    private static final long INITIAL_FLUSH_DELAY_MS = 220L;
-    private static final long FALLBACK_CLIPBOARD_DELAY_MS = 1_500L;
+    private static final long POST_IMS_BIND_DELAY_MS = 180L;
+    private static final long AUTO_ENTER_DELAY_MS = 140L;
+    private static final long CLIPBOARD_BACKUP_DELAY_MS = 2_000L;
+    private static final long[] RETRY_DELAYS_MS = new long[]{
+            250L, 500L, 800L, 1_200L, 1_700L, 2_300L, 3_200L, 4_500L
+    };
 
     static final class PendingScan {
         final String text;
         final boolean autoEnter;
         final long createdAtMs;
+        final int sessionAtLaunch;
+        final AtomicBoolean committed = new AtomicBoolean(false);
+        final AtomicBoolean backedUpToClipboard = new AtomicBoolean(false);
 
         PendingScan(String text, boolean autoEnter, long createdAtMs) {
+            this(text, autoEnter, createdAtMs, -1);
+        }
+
+        PendingScan(String text, boolean autoEnter, long createdAtMs, int sessionAtLaunch) {
             this.text = text;
             this.autoEnter = autoEnter;
             this.createdAtMs = createdAtMs;
+            this.sessionAtLaunch = sessionAtLaunch;
         }
 
         boolean isExpired(long nowMs) {
@@ -58,7 +71,7 @@ public final class GboardQrScannerRuntime {
      * preventing stray single-frame false positives from auto-closing the camera.
      */
     static final class ScanConfirmation {
-        static final long CONFIRM_WINDOW_MS = 1_800L;
+        static final long CONFIRM_WINDOW_MS = 3_500L;
         static final int REQUIRED_HITS = 2;
 
         private String lastText;
@@ -91,9 +104,59 @@ public final class GboardQrScannerRuntime {
     }
 
     private static volatile WeakReference<InputMethodService> imsRef = new WeakReference<>(null);
+    private static volatile EditorInfo lastEditorInfo;
+    private static final AtomicBoolean scannerVisible = new AtomicBoolean(false);
+    private static final AtomicInteger inputSessionCounter = new AtomicInteger(0);
+    private static final AtomicInteger sessionWhenScannerLaunched = new AtomicInteger(-1);
     private static final AtomicReference<PendingScan> pendingScan = new AtomicReference<>(null);
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
 
     private GboardQrScannerRuntime() {
+    }
+
+    public static void setScannerVisible(boolean visible) {
+        scannerVisible.set(visible);
+    }
+
+    /**
+     * Direct hook invoked from {@code InputMethodService.onStartInputView(EditorInfo, boolean)}.
+     */
+    public static void onImsStartInputView(InputMethodService ims, EditorInfo editorInfo) {
+        if (ims != null) {
+            imsRef = new WeakReference<>(ims);
+        }
+        if (editorInfo != null) {
+            lastEditorInfo = editorInfo;
+        }
+        final int session = inputSessionCounter.incrementAndGet();
+        final PendingScan scan = pendingScan.get();
+        if (scan != null && !scan.committed.get() && !scan.isExpired(SystemClock.elapsedRealtime())) {
+            Log.i(TAG, "onImsStartInputView session=" + session + " — scheduling QR commit");
+            MAIN_HANDLER.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    tryCommitPendingScan(ims, editorInfo, true);
+                }
+            }, POST_IMS_BIND_DELAY_MS);
+        }
+    }
+
+    /**
+     * Direct hook invoked from {@code InputMethodService.onWindowShown()}.
+     */
+    public static void onImsWindowShown(InputMethodService ims) {
+        if (ims != null) {
+            imsRef = new WeakReference<>(ims);
+        }
+        final PendingScan scan = pendingScan.get();
+        if (scan != null && !scan.committed.get() && !scan.isExpired(SystemClock.elapsedRealtime())) {
+            MAIN_HANDLER.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    tryCommitPendingScan(ims, lastEditorInfo, true);
+                }
+            }, POST_IMS_BIND_DELAY_MS);
+        }
     }
 
     /**
@@ -125,6 +188,7 @@ public final class GboardQrScannerRuntime {
             return;
         }
         captureInputMethodService(context);
+        sessionWhenScannerLaunched.set(inputSessionCounter.get());
         Context launchContext = context.getApplicationContext();
         if (launchContext == null) {
             launchContext = context;
@@ -140,7 +204,8 @@ public final class GboardQrScannerRuntime {
     }
 
     /**
-     * Stores a scanned QR payload for immediate insertion into the active text box.
+     * Stores a scanned QR payload and attempts reliable insertion across the Activity-to-IME
+     * focus transition with clipboard backup if no editor binds in time.
      */
     public static void onQrScanned(Context context, String rawText) {
         if (rawText == null || rawText.isEmpty()) {
@@ -150,81 +215,132 @@ public final class GboardQrScannerRuntime {
         boolean autoEnter = GboardQrScannerSettings.isAutoEnterEnabled(appContext);
         boolean copyToo = GboardQrScannerSettings.isCopyToClipboardEnabled(appContext);
 
-        final PendingScan current = enqueuePendingScan(rawText, autoEnter, SystemClock.elapsedRealtime());
+        final PendingScan current = enqueuePendingScan(
+                rawText,
+                autoEnter,
+                SystemClock.elapsedRealtime(),
+                sessionWhenScannerLaunched.get());
 
         if (copyToo && appContext != null) {
             copyToClipboard(appContext, rawText);
+            current.backedUpToClipboard.set(true);
         }
 
-        Handler main = new Handler(Looper.getMainLooper());
-        // Attempt flush shortly after scanner Activity closes and focus returns to the EditText.
-        main.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                flushPendingScanIfReady(appContext);
-            }
-        }, INITIAL_FLUSH_DELAY_MS);
+        // Retry across window-transition delays; prefer a fresh onStartInputView session first.
+        for (int i = 0; i < RETRY_DELAYS_MS.length; i++) {
+            final long delay = RETRY_DELAYS_MS[i];
+            final boolean allowExistingSession = delay >= 800L;
+            MAIN_HANDLER.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (pendingScan.get() != current || current.committed.get()) {
+                        return;
+                    }
+                    tryCommitPendingScan(imsRef.get(), lastEditorInfo, allowExistingSession);
+                }
+            }, delay);
+        }
 
-        // If no InputConnection becomes active (e.g. launched from Settings), copy to clipboard.
-        main.postDelayed(new Runnable() {
+        // Safety net: copy to clipboard after 2s WITHOUT clearing pendingScan so tapping the
+        // text box shortly afterward still auto-fills & submits automatically.
+        MAIN_HANDLER.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (pendingScan.compareAndSet(current, null) && appContext != null) {
-                    if (!copyToo) {
+                if (pendingScan.get() == current && !current.committed.get() && appContext != null) {
+                    if (current.backedUpToClipboard.compareAndSet(false, true)) {
                         copyToClipboard(appContext, current.text);
                     }
-                    showToast(appContext, "QR scanned & copied to clipboard");
+                    showToast(appContext, "QR copied — tap text box to fill");
                 }
             }
-        }, FALLBACK_CLIPBOARD_DELAY_MS);
+        }, CLIPBOARD_BACKUP_DELAY_MS);
     }
 
     /**
-     * Called when Gboard starts an input session ({@code onStartInputView}). If a fresh QR scan
-     * is waiting, it is inserted immediately and followed by Enter/editor action when enabled.
+     * Called from legacy {@code onStartInputView} clipboard hook as an additional safety path.
      */
     public static void onInputViewStarted(Context context) {
         captureInputMethodService(context);
-        flushPendingScanIfReady(context);
+        final PendingScan scan = pendingScan.get();
+        if (scan != null && !scan.committed.get() && !scan.isExpired(SystemClock.elapsedRealtime())) {
+            MAIN_HANDLER.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    tryCommitPendingScan(imsRef.get(), lastEditorInfo, true);
+                }
+            }, POST_IMS_BIND_DELAY_MS);
+        }
     }
 
-    /**
-     * Atomically commits the waiting QR scan into the active {@link InputConnection} if available.
-     *
-     * @return true if the pending scan was committed into an input field, false otherwise.
-     */
     public static boolean flushPendingScanIfReady(Context context) {
         captureInputMethodService(context);
-        InputMethodService ims = imsRef.get();
-        if (ims == null) {
+        return tryCommitPendingScan(imsRef.get(), lastEditorInfo, true);
+    }
+
+    private static boolean tryCommitPendingScan(
+            final InputMethodService ims,
+            final EditorInfo fallbackEditorInfo,
+            boolean allowExistingSession) {
+        PendingScan scan = pendingScan.get();
+        if (scan == null || scan.committed.get()) {
             return false;
         }
-        InputConnection ic = ims.getCurrentInputConnection();
+        long nowMs = SystemClock.elapsedRealtime();
+        if (scan.isExpired(nowMs)) {
+            pendingScan.compareAndSet(scan, null);
+            return false;
+        }
+        if (ims == null || scannerVisible.get()) {
+            return false;
+        }
+        // Wait briefly for the post-scanner onStartInputView session before falling back.
+        boolean hasFreshSession = scan.sessionAtLaunch < 0
+                || inputSessionCounter.get() > scan.sessionAtLaunch;
+        if (!hasFreshSession && !allowExistingSession) {
+            return false;
+        }
+        EditorInfo currentEditor = ims.getCurrentInputEditorInfo();
+        if (currentEditor != null && currentEditor.inputType == 0 && !allowExistingSession) {
+            return false;
+        }
+        final InputConnection ic = ims.getCurrentInputConnection();
         if (ic == null) {
             return false;
         }
-        PendingScan scan = takePendingScan(SystemClock.elapsedRealtime());
-        if (scan == null) {
+        if (!scan.committed.compareAndSet(false, true)) {
             return false;
         }
         try {
-            boolean committed = ic.commitText(scan.text, 1);
-            if (!committed) {
-                Log.w(TAG, "commitText returned false; copying QR text to clipboard");
-                Context appContext = safeAppContext(ims);
-                if (appContext != null) {
-                    copyToClipboard(appContext, scan.text);
-                    showToast(appContext, "QR copied to clipboard");
-                }
+            try {
+                ic.finishComposingText();
+            } catch (Throwable ignored) {
+            }
+            boolean ok = ic.commitText(scan.text, 1);
+            if (!ok) {
+                // Allow a later retry when the real editor finishes attaching.
+                scan.committed.set(false);
+                Log.w(TAG, "commitText returned false; will retry");
                 return false;
             }
-            if (scan.autoEnter) {
-                EditorInfo editorInfo = ims.getCurrentInputEditorInfo();
-                dispatchEnterOrEditorAction(ims, ic, editorInfo);
-            }
+            pendingScan.compareAndSet(scan, null);
             Log.i(TAG, "Committed scanned QR text (autoEnter=" + scan.autoEnter + ")");
+
+            if (scan.autoEnter) {
+                final EditorInfo info = ims.getCurrentInputEditorInfo() != null
+                        ? ims.getCurrentInputEditorInfo()
+                        : fallbackEditorInfo;
+                // Delay Enter slightly so WebViews/WhatsApp/POS forms register the committed text first.
+                MAIN_HANDLER.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        InputConnection activeIc = ims.getCurrentInputConnection();
+                        dispatchEnterOrEditorAction(ims, activeIc != null ? activeIc : ic, info);
+                    }
+                }, AUTO_ENTER_DELAY_MS);
+            }
             return true;
         } catch (Throwable t) {
+            scan.committed.set(false);
             Log.e(TAG, "Failed to commit scanned QR text", t);
             return false;
         }
@@ -234,6 +350,9 @@ public final class GboardQrScannerRuntime {
             InputMethodService ims,
             InputConnection ic,
             EditorInfo editorInfo) {
+        if (ic == null) {
+            return;
+        }
         int actionId = resolveEditorAction(editorInfo);
         if (actionId != EditorInfo.IME_ACTION_NONE) {
             boolean handled = false;
@@ -288,15 +407,25 @@ public final class GboardQrScannerRuntime {
         } catch (Throwable t) {
             Log.w(TAG, "InputConnection.sendKeyEvent failed", t);
         }
-        try {
-            ims.sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
-        } catch (Throwable t) {
-            Log.w(TAG, "InputMethodService.sendDownUpKeyEvents failed", t);
+        if (ims != null) {
+            try {
+                ims.sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+            } catch (Throwable t) {
+                Log.w(TAG, "InputMethodService.sendDownUpKeyEvents failed", t);
+            }
         }
     }
 
     static PendingScan enqueuePendingScan(String text, boolean autoEnter, long nowMs) {
-        PendingScan created = new PendingScan(text, autoEnter, nowMs);
+        return enqueuePendingScan(text, autoEnter, nowMs, -1);
+    }
+
+    static PendingScan enqueuePendingScan(
+            String text,
+            boolean autoEnter,
+            long nowMs,
+            int sessionAtLaunch) {
+        PendingScan created = new PendingScan(text, autoEnter, nowMs, sessionAtLaunch);
         pendingScan.set(created);
         return created;
     }
@@ -312,6 +441,10 @@ public final class GboardQrScannerRuntime {
     static void clearPendingScanForTests() {
         pendingScan.set(null);
         imsRef = new WeakReference<>(null);
+        lastEditorInfo = null;
+        scannerVisible.set(false);
+        inputSessionCounter.set(0);
+        sessionWhenScannerLaunched.set(-1);
     }
 
     static boolean hasPendingScanForTests() {
@@ -320,20 +453,33 @@ public final class GboardQrScannerRuntime {
 
     /**
      * Copies the luminance (Y) plane into a tightly packed width*height byte array, handling
-     * arbitrary Camera2 {@code rowStride} and {@code pixelStride} values safely.
+     * arbitrary Camera2 {@code rowStride} and {@code pixelStride} values with bounds checks.
      */
-    static void extractYPlane(
+    static boolean extractYPlane(
             ByteBuffer buffer,
             int width,
             int height,
             int rowStride,
             int pixelStride,
             byte[] out) {
+        if (buffer == null || out == null || width <= 0 || height <= 0
+                || rowStride <= 0 || pixelStride <= 0) {
+            return false;
+        }
+        int needed = width * height;
+        if (out.length < needed) {
+            return false;
+        }
         int pos = buffer.position();
+        int limit = buffer.limit();
+        int lastIndex = pos + (height - 1) * rowStride + (width - 1) * pixelStride;
+        if (lastIndex < pos || lastIndex >= limit) {
+            return false;
+        }
         if (pixelStride == 1 && rowStride == width) {
-            buffer.get(out, 0, width * height);
+            buffer.get(out, 0, needed);
             buffer.position(pos);
-            return;
+            return true;
         }
         int outOffset = 0;
         for (int row = 0; row < height; row++) {
@@ -349,6 +495,7 @@ public final class GboardQrScannerRuntime {
             outOffset += width;
         }
         buffer.position(pos);
+        return true;
     }
 
     static void rotate90CW(byte[] src, int width, int height, byte[] dst) {
@@ -396,7 +543,7 @@ public final class GboardQrScannerRuntime {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             task.run();
         } else {
-            new Handler(Looper.getMainLooper()).post(task);
+            MAIN_HANDLER.post(task);
         }
     }
 }

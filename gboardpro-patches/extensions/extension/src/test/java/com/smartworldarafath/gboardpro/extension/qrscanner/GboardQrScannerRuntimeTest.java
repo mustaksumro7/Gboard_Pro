@@ -85,8 +85,11 @@ public class GboardQrScannerRuntimeTest {
                 30, 0, 40, 0, 99
         };
         byte[] out2 = new byte[4];
-        GboardQrScannerRuntime.extractYPlane(ByteBuffer.wrap(stride2), 2, 2, 5, 2, out2);
+        assertTrue(GboardQrScannerRuntime.extractYPlane(ByteBuffer.wrap(stride2), 2, 2, 5, 2, out2));
         assertArrayEquals(new byte[]{10, 20, 30, 40}, out2);
+
+        // Truncated buffer returns false cleanly instead of throwing.
+        assertFalse(GboardQrScannerRuntime.extractYPlane(ByteBuffer.wrap(new byte[]{1, 2}), 2, 2, 5, 2, out2));
     }
 
     @Test

@@ -88,5 +88,63 @@ internal val gboardFeaturesMenuAccessibilityPatch = bytecodePatch(
                 RuntimeCallEmitter.invoke(visibilityCall, "p0"),
             )
         }
+
+        val imsStartCall = RuntimeCallId.QR_SCANNER_ON_IMS_START_INPUT_VIEW
+        val imsStartRef = RuntimeAbiCatalog.abi(imsStartCall).reference
+        imsStartInputViewTargets.forEach { target ->
+            val method = findMutableMethodOrNull(target) ?: return@forEach
+            val implementation = method.implementation ?: return@forEach
+            if (implementation.instructions.any { it.isMethodReference(imsStartRef) }) {
+                return@forEach
+            }
+            method.addInstructions(
+                0,
+                RuntimeCallEmitter.invoke(imsStartCall, "p0, p1"),
+            )
+        }
+
+        val imsShownCall = RuntimeCallId.QR_SCANNER_ON_IMS_WINDOW_SHOWN
+        val imsShownRef = RuntimeAbiCatalog.abi(imsShownCall).reference
+        imsWindowShownTargets.forEach { target ->
+            val method = findMutableMethodOrNull(target) ?: return@forEach
+            val implementation = method.implementation ?: return@forEach
+            if (implementation.instructions.any { it.isMethodReference(imsShownRef) }) {
+                return@forEach
+            }
+            method.addInstructions(
+                0,
+                RuntimeCallEmitter.invoke(imsShownCall, "p0"),
+            )
+        }
     }
 }
+
+private val imsStartInputViewTargets = listOf(
+    GboardMethodTarget(
+        classType = "Lpbb;",
+        name = "onStartInputView",
+        parameterTypes = listOf("Landroid/view/inputmethod/EditorInfo;", "Z"),
+        returnType = "V",
+    ),
+    GboardMethodTarget(
+        classType = "Lcom/android/inputmethod/latin/LatinIME;",
+        name = "onStartInputView",
+        parameterTypes = listOf("Landroid/view/inputmethod/EditorInfo;", "Z"),
+        returnType = "V",
+    ),
+)
+
+private val imsWindowShownTargets = listOf(
+    GboardMethodTarget(
+        classType = "Lpbb;",
+        name = "onWindowShown",
+        parameterTypes = emptyList(),
+        returnType = "V",
+    ),
+    GboardMethodTarget(
+        classType = "Lcom/android/inputmethod/latin/LatinIME;",
+        name = "onWindowShown",
+        parameterTypes = emptyList(),
+        returnType = "V",
+    ),
+)
