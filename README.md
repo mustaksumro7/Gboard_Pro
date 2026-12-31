@@ -4,6 +4,17 @@
 
 **The definitive open-source Google Keyboard (Gboard) mod featuring Pixel Gemini Rambler voice typing, on-device AI writing tools, Material 3 Expressive dynamic color themes, AMOLED Pure Black mode, and 24-hour extended clipboard history — 100% Free & Zero Root Required.**
 
+> ### 📷 QR Code & Barcode Scanner (Fork Edition)
+> This fork ([`mustaksumro7/Gboard_Pro`](https://github.com/mustaksumro7/Gboard_Pro)) adds a built-in, **100% offline Camera2 + ZXing (`3.5.3`) QR & Barcode scanner** directly inside Gboard Pro:
+> - **1-Tap Top Toolbar Icon:** Native Material QR button placed right beside `[:::]` / `[X]` inside Gboard's top bar (no menu digging, zero icon overlap).
+> - **Keyboard-Height Translucent Bottom Sheet:** Opens only over the bottom keyboard area so your active app and text box stay visible and unobstructed above — with rounded top corners, drag handle, dynamic `WindowInsets` navigation bar spacer, vector flash toggle, `1x`/`2x` digital zoom, tap-to-focus, and tap-outside-to-close.
+> - **Instant 2D + Fast 1D Scanning:**
+>   - **2D (instant 1st-read accept):** `QR_CODE`, `DATA_MATRIX`, `AZTEC` (UTF-8, center crop + full-frame fallback, normal & inverted polarity).
+>   - **1D (2-read validated confirmation):** `EAN_13`, `EAN_8`, `UPC_A`, `UPC_E`, `CODE_128`, `CODE_39`, `CODE_93`, `CODABAR`, `ITF` (portrait + landscape strips).
+> - **Reliable Auto-Fill & Optional Auto-Enter:** Direct `InputMethodService` lifecycle hooks (`onStartInputView` / `onWindowShown` / `onFinishInputView` / `onWindowHidden`), `isInputViewShown()` guard, atomic `beginBatchEdit`/`finishComposingText`/`commitText`/`endBatchEdit`, delayed Enter/editor action (`↵ ON` / `↵ OFF`), and non-destructive clipboard fallback.
+> - **Patch Bundle Release:** Download `Gboard_Pro-QR-patches-1.0.4.mpp` and `gboard-pro-qr-scanner.patch` from the [Releases](https://github.com/mustaksumro7/Gboard_Pro/releases) page to patch your own compatible Gboard APK (no proprietary Google binaries are distributed here).
+> - **Verified Compatible Base:** `com.google.android.inputmethod.latin` `18.4.1.985164140-release-arm64-v8a` (see `Gboard_Pro` upstream below for full credits and GPL-3.0 license).
+
 <br>
 
 <img src="docs/images/showcase.png" alt="Gboard Pro Showcase — Advanced Google Keyboard Mod for Android with Gemini Rambler Voice Dictation, AI Writing Tools, and Material 3 Expressive Dynamic Themes" width="100%">
