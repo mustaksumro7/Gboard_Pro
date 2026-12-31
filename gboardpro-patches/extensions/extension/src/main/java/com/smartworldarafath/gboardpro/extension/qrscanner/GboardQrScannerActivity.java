@@ -41,6 +41,7 @@ import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.text.TextUtils;
 import android.util.Log;
 import android.util.Size;
 import android.util.TypedValue;
@@ -51,8 +52,10 @@ import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -123,7 +126,7 @@ public class GboardQrScannerActivity extends Activity {
     }
 
     private TextureView textureView;
-    private TextView torchButton;
+    private ImageView torchButton;
     private TextView zoomPill;
     private TextView autoEnterPill;
     private TextView statusLabel;
@@ -279,9 +282,9 @@ public class GboardQrScannerActivity extends Activity {
 
     @SuppressLint("ClickableViewAccessibility")
     private View buildContentView() {
-        FrameLayout root = new FrameLayout(this);
+        final FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.TRANSPARENT);
-        // Tapping anywhere on the transparent app area above the keyboard camera closes cleanly.
+        // Tapping anywhere on the transparent app area above the scanner closes cleanly.
         root.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -292,43 +295,42 @@ public class GboardQrScannerActivity extends Activity {
         int requestedH = getIntent() != null
                 ? getIntent().getIntExtra(GboardQrScannerRuntime.EXTRA_KB_HEIGHT_PX, 0)
                 : 0;
-        int minH = dp(280);
-        int maxH = dp(440);
-        int panelHeight = (requestedH >= minH && requestedH <= maxH) ? requestedH : dp(340);
+        // Raise slightly above raw keyboard height so QR & barcode framing feels spacious.
+        int desiredPreviewArea = requestedH > 0 ? (requestedH + dp(28)) : dp(330);
+        int previewAreaH = Math.max(dp(290), Math.min(dp(390), desiredPreviewArea));
 
-        FrameLayout panel = new FrameLayout(this);
-        panel.setBackgroundColor(0xFF101318);
-        panel.setClickable(true);
-
-        textureView = new TextureView(this);
-        textureView.setOnTouchListener(new View.OnTouchListener() {
-            @Override
-            public boolean onTouch(View v, MotionEvent event) {
-                if (event.getAction() == MotionEvent.ACTION_DOWN) {
-                    triggerFocusMetering(event);
-                    setStatusText("Focusing...");
-                }
-                return false;
-            }
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setClickable(true);
+        GradientDrawable sheetBg = new GradientDrawable();
+        sheetBg.setColor(0xFF141820);
+        sheetBg.setCornerRadii(new float[]{
+                dp(22), dp(22), dp(22), dp(22), 0, 0, 0, 0
         });
-        panel.addView(textureView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
+        sheet.setBackground(sheetBg);
 
-        ViewfinderOverlay overlay = new ViewfinderOverlay(this);
-        panel.addView(overlay, new FrameLayout.LayoutParams(
+        // Subtle drag handle pill at the very top of the rounded sheet.
+        LinearLayout handleWrap = new LinearLayout(this);
+        handleWrap.setGravity(Gravity.CENTER);
+        handleWrap.setPadding(0, dp(8), 0, dp(4));
+        View handle = new View(this);
+        GradientDrawable handleBg = new GradientDrawable();
+        handleBg.setColor(0x44FFFFFF);
+        handleBg.setCornerRadius(dp(2));
+        handle.setBackground(handleBg);
+        handleWrap.addView(handle, new LinearLayout.LayoutParams(dp(38), dp(4)));
+        sheet.addView(handleWrap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
+                ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Slim top control bar inside the keyboard-height camera panel.
+        // Solid dark header bar ABOVE the camera preview (never overlaps camera feed).
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(10), dp(6), dp(10), dp(6));
-        topBar.setBackgroundColor(0xAA0B0E13);
+        topBar.setPadding(dp(12), dp(4), dp(12), dp(10));
 
         TextView closeBtn = createCircleButton("\u2715", "Close scanner");
-        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         closeBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -338,11 +340,12 @@ public class GboardQrScannerActivity extends Activity {
         topBar.addView(closeBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
         statusLabel = new TextView(this);
-        statusLabel.setText("Starting camera...");
-        statusLabel.setTextColor(Color.WHITE);
-        statusLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        statusLabel.setText("Starting...");
+        statusLabel.setTextColor(0xFFE8EAED);
+        statusLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         statusLabel.setSingleLine(true);
-        statusLabel.setPadding(dp(10), 0, dp(6), 0);
+        statusLabel.setEllipsize(TextUtils.TruncateAt.END);
+        statusLabel.setPadding(dp(10), 0, dp(8), 0);
         topBar.addView(statusLabel, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -350,7 +353,7 @@ public class GboardQrScannerActivity extends Activity {
         zoomPill.setText("1x");
         zoomPill.setTextColor(Color.WHITE);
         zoomPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        zoomPill.setPadding(dp(10), dp(6), dp(10), dp(6));
+        zoomPill.setPadding(dp(11), dp(6), dp(11), dp(6));
         zoomPill.setVisibility(View.GONE);
         updateZoomPill();
         zoomPill.setOnClickListener(new View.OnClickListener() {
@@ -367,7 +370,7 @@ public class GboardQrScannerActivity extends Activity {
 
         autoEnterPill = new TextView(this);
         autoEnterPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        autoEnterPill.setPadding(dp(10), dp(6), dp(10), dp(6));
+        autoEnterPill.setPadding(dp(11), dp(6), dp(11), dp(6));
         autoEnterPill.setGravity(Gravity.CENTER);
         autoEnterPill.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -383,9 +386,12 @@ public class GboardQrScannerActivity extends Activity {
         enterLp.rightMargin = dp(6);
         topBar.addView(autoEnterPill, enterLp);
 
-        torchButton = createCircleButton("\u26A1", "Toggle flash");
-        torchButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        torchButton = new ImageView(this);
+        torchButton.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        torchButton.setContentDescription("Toggle flash");
         torchButton.setVisibility(View.INVISIBLE);
+        torchButton.setPadding(dp(9), dp(9), dp(9), dp(9));
+        styleTorchButton();
         torchButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -394,10 +400,33 @@ public class GboardQrScannerActivity extends Activity {
         });
         topBar.addView(torchButton, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
-        panel.addView(topBar, new FrameLayout.LayoutParams(
+        sheet.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP));
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Clean unobstructed camera preview rectangle below the header bar.
+        FrameLayout previewWrap = new FrameLayout(this);
+        previewWrap.setBackgroundColor(Color.BLACK);
+
+        textureView = new TextureView(this);
+        textureView.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                    triggerFocusMetering(event);
+                    setStatusText("Focusing...");
+                }
+                return false;
+            }
+        });
+        previewWrap.addView(textureView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        ViewfinderOverlay overlay = new ViewfinderOverlay(this);
+        previewWrap.addView(overlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
 
         retryButton = new TextView(this);
         retryButton.setText("Retry Camera");
@@ -418,7 +447,7 @@ public class GboardQrScannerActivity extends Activity {
                 }
                 hideRetryButton();
                 closeCamera();
-                setStatusText("Starting camera...");
+                setStatusText("Starting...");
                 if (textureView != null && textureView.isAvailable()) {
                     openCamera(textureView.getWidth(), textureView.getHeight());
                 } else if (textureView != null) {
@@ -430,28 +459,95 @@ public class GboardQrScannerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        retryLp.bottomMargin = dp(18);
-        panel.addView(retryButton, retryLp);
+        retryLp.bottomMargin = dp(16);
+        previewWrap.addView(retryButton, retryLp);
 
-        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
+        LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                panelHeight,
+                previewAreaH);
+        sheet.addView(previewWrap, previewLp);
+
+        // Compact footer strip cleanly separating camera preview from navigation bar.
+        TextView hint = new TextView(this);
+        hint.setText("Tap preview to focus \u2022 Tap outside to close");
+        hint.setTextColor(0xAAFFFFFF);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(dp(12), dp(8), dp(12), dp(8));
+        sheet.addView(hint, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Seamless bottom spacer matching the exact system navigation bar height so nothing
+        // is ever hidden behind 3-button or gesture navigation bars.
+        final View navSpacer = new View(this);
+        navSpacer.setBackgroundColor(0xFF141820);
+        final int fallbackNavPx = getNavigationBarHeightFallback();
+        sheet.addView(navSpacer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                fallbackNavPx));
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+            root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                @Override
+                public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                    int bottom = fallbackNavPx;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        bottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        bottom = insets.getSystemWindowInsetBottom();
+                    }
+                    ViewGroup.LayoutParams lp = navSpacer.getLayoutParams();
+                    if (lp != null && lp.height != bottom) {
+                        lp.height = Math.max(0, bottom);
+                        navSpacer.setLayoutParams(lp);
+                    }
+                    return insets;
+                }
+            });
+        }
+
+        FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM);
-        root.addView(panel, panelLp);
+        root.addView(sheet, sheetLp);
 
         return root;
+    }
+
+    private int getNavigationBarHeightFallback() {
+        try {
+            int resId = getResources().getIdentifier("navigation_bar_height", "dimen", "android");
+            if (resId > 0) {
+                return getResources().getDimensionPixelSize(resId);
+            }
+        } catch (Throwable ignored) {
+        }
+        return dp(42);
+    }
+
+    private void styleTorchButton() {
+        if (torchButton == null) {
+            return;
+        }
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(torchEnabled ? 0xFFA8C7FA : 0xFF282D37);
+        torchButton.setBackground(bg);
+        torchButton.setImageDrawable(new FlashIconDrawable(torchEnabled ? Color.BLACK : 0xFFE8EAED));
     }
 
     private TextView createCircleButton(String label, String contentDesc) {
         TextView btn = new TextView(this);
         btn.setText(label);
-        btn.setTextColor(Color.WHITE);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        btn.setTextColor(0xFFE8EAED);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         btn.setGravity(Gravity.CENTER);
         btn.setContentDescription(contentDesc);
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(0x66000000);
+        bg.setColor(0xFF282D37);
         btn.setBackground(bg);
         return btn;
     }
@@ -462,12 +558,12 @@ public class GboardQrScannerActivity extends Activity {
         }
         boolean autoEnter = GboardQrScannerSettings.isAutoEnterEnabled(this);
         autoEnterPill.setText(autoEnter ? "\u21B5 ON" : "\u21B5 OFF");
-        autoEnterPill.setTextColor(autoEnter ? Color.BLACK : Color.WHITE);
+        autoEnterPill.setTextColor(autoEnter ? Color.BLACK : 0xFFE8EAED);
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(20));
-        bg.setColor(autoEnter ? 0xFFA8C7FA : 0x66000000);
+        bg.setCornerRadius(dp(18));
+        bg.setColor(autoEnter ? 0xFFA8C7FA : 0xFF282D37);
         if (!autoEnter) {
-            bg.setStroke(dp(1), 0x88FFFFFF);
+            bg.setStroke(dp(1), 0x44FFFFFF);
         }
         autoEnterPill.setBackground(bg);
     }
@@ -477,12 +573,12 @@ public class GboardQrScannerActivity extends Activity {
             return;
         }
         zoomPill.setText(zoom2xEnabled ? "2x" : "1x");
-        zoomPill.setTextColor(zoom2xEnabled ? Color.BLACK : Color.WHITE);
+        zoomPill.setTextColor(zoom2xEnabled ? Color.BLACK : 0xFFE8EAED);
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(20));
-        bg.setColor(zoom2xEnabled ? 0xFFA8C7FA : 0x66000000);
+        bg.setCornerRadius(dp(18));
+        bg.setColor(zoom2xEnabled ? 0xFFA8C7FA : 0xFF282D37);
         if (!zoom2xEnabled) {
-            bg.setStroke(dp(1), 0x88FFFFFF);
+            bg.setStroke(dp(1), 0x44FFFFFF);
         }
         zoomPill.setBackground(bg);
     }
@@ -805,7 +901,7 @@ public class GboardQrScannerActivity extends Activity {
                                         null,
                                         cameraHandler);
                                 barcodeConfirmation.reset();
-                                setStatusText("Point at QR code or barcode (tap to focus)");
+                                setStatusText("QR / Barcode");
                                 startAutofocusPulse();
                             } catch (Throwable t) {
                                 Log.e(TAG, "Failed to start preview", t);
@@ -869,13 +965,7 @@ public class GboardQrScannerActivity extends Activity {
                     previewRequestBuilder.build(),
                     null,
                     cameraHandler);
-            if (torchButton != null) {
-                GradientDrawable bg = new GradientDrawable();
-                bg.setShape(GradientDrawable.OVAL);
-                bg.setColor(torchEnabled ? 0xFFA8C7FA : 0x66000000);
-                torchButton.setBackground(bg);
-                torchButton.setTextColor(torchEnabled ? Color.BLACK : Color.WHITE);
-            }
+            styleTorchButton();
         } catch (Throwable t) {
             Log.w(TAG, "toggleTorch failed", t);
         }
@@ -1107,7 +1197,7 @@ public class GboardQrScannerActivity extends Activity {
         // 2D codes have strong ECC/finders -> ACCEPT INSTANTLY on the first read (zero delay!).
         // 1D barcodes require 2 matching reads within 3.5s -> zero background stripe false positives.
         if (!hit.is2D && !barcodeConfirmation.accept(hit.text, SystemClock.elapsedRealtime())) {
-            setStatusText("Hold steady — reading barcode...");
+            setStatusText("Hold steady...");
             return;
         }
 
@@ -1347,14 +1437,62 @@ public class GboardQrScannerActivity extends Activity {
                 TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
     }
 
+    private static final class FlashIconDrawable extends android.graphics.drawable.Drawable {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+
+        FlashIconDrawable(int color) {
+            paint.setColor(color);
+            paint.setStyle(Paint.Style.FILL);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            float w = b.width();
+            float h = b.height();
+            float ox = b.left;
+            float oy = b.top;
+            path.reset();
+            path.moveTo(ox + w * 0.56f, oy + h * 0.08f);
+            path.lineTo(ox + w * 0.22f, oy + h * 0.56f);
+            path.lineTo(ox + w * 0.48f, oy + h * 0.56f);
+            path.lineTo(ox + w * 0.40f, oy + h * 0.92f);
+            path.lineTo(ox + w * 0.78f, oy + h * 0.44f);
+            path.lineTo(ox + w * 0.52f, oy + h * 0.44f);
+            path.close();
+            canvas.drawPath(path, paint);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter colorFilter) {
+            paint.setColorFilter(colorFilter);
+        }
+
+        @Override
+        public int getOpacity() {
+            return android.graphics.PixelFormat.TRANSLUCENT;
+        }
+    }
+
     private final class ViewfinderOverlay extends View {
         private final Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint guidePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint cornerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF boxRect = new RectF();
         private final Path cornerPath = new Path();
 
         ViewfinderOverlay(Context context) {
             super(context);
-            maskPaint.setColor(0x66000000);
+            maskPaint.setColor(0x55000000);
+            guidePaint.setColor(0x44FFFFFF);
+            guidePaint.setStyle(Paint.Style.STROKE);
+            guidePaint.setStrokeWidth(dp(1));
             cornerPaint.setColor(0xFFA8C7FA);
             cornerPaint.setStyle(Paint.Style.STROKE);
             cornerPaint.setStrokeWidth(dp(3));
@@ -1366,22 +1504,29 @@ public class GboardQrScannerActivity extends Activity {
             super.onDraw(canvas);
             float w = getWidth();
             float h = getHeight();
-            float topBarH = dp(48);
-            float availH = Math.max(dp(80), h - topBarH - dp(12));
-            float boxW = Math.min(w * 0.78f, availH * 1.45f);
-            float boxH = Math.min(availH * 0.76f, boxW * 0.68f);
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            float pad = dp(20);
+            float maxW = Math.max(dp(100), w - pad * 2f);
+            float maxH = Math.max(dp(80), h - pad * 2f);
+            float boxW = Math.min(maxW * 0.90f, maxH * 1.48f);
+            float boxH = Math.min(maxH * 0.88f, boxW * 0.68f);
             float left = (w - boxW) * 0.5f;
-            float top = topBarH + (availH - boxH) * 0.5f;
+            float top = (h - boxH) * 0.5f;
             float right = left + boxW;
             float bottom = top + boxH;
             float radius = dp(14);
-            float len = dp(22);
+            float len = dp(24);
 
-            // 4 pure hardware dim rectangles — no software layer or PorterDuff CLEAR needed.
-            canvas.drawRect(0, topBarH, w, top, maskPaint);
+            // 4 pure hardware dim rectangles — zero software layer or PorterDuff CLEAR needed.
+            canvas.drawRect(0, 0, w, top, maskPaint);
             canvas.drawRect(0, bottom, w, h, maskPaint);
             canvas.drawRect(0, top, left, bottom, maskPaint);
             canvas.drawRect(right, top, w, bottom, maskPaint);
+
+            boxRect.set(left, top, right, bottom);
+            canvas.drawRoundRect(boxRect, radius, radius, guidePaint);
 
             cornerPath.reset();
             cornerPath.moveTo(left, top + len);
