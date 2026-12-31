@@ -109,7 +109,21 @@ public final class GboardQrScannerRuntime {
     private static final AtomicInteger inputSessionCounter = new AtomicInteger(0);
     private static final AtomicInteger sessionWhenScannerLaunched = new AtomicInteger(-1);
     private static final AtomicReference<PendingScan> pendingScan = new AtomicReference<>(null);
-    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static volatile Handler mainHandler;
+
+    private static Handler getMainHandler() {
+        Handler handler = mainHandler;
+        if (handler == null) {
+            synchronized (GboardQrScannerRuntime.class) {
+                handler = mainHandler;
+                if (handler == null) {
+                    handler = new Handler(Looper.getMainLooper());
+                    mainHandler = handler;
+                }
+            }
+        }
+        return handler;
+    }
 
     private GboardQrScannerRuntime() {
     }
@@ -132,7 +146,7 @@ public final class GboardQrScannerRuntime {
         final PendingScan scan = pendingScan.get();
         if (scan != null && !scan.committed.get() && !scan.isExpired(SystemClock.elapsedRealtime())) {
             Log.i(TAG, "onImsStartInputView session=" + session + " — scheduling QR commit");
-            MAIN_HANDLER.postDelayed(new Runnable() {
+            getMainHandler().postDelayed(new Runnable() {
                 @Override
                 public void run() {
                     tryCommitPendingScan(ims, editorInfo, true);
@@ -150,7 +164,7 @@ public final class GboardQrScannerRuntime {
         }
         final PendingScan scan = pendingScan.get();
         if (scan != null && !scan.committed.get() && !scan.isExpired(SystemClock.elapsedRealtime())) {
-            MAIN_HANDLER.postDelayed(new Runnable() {
+            getMainHandler().postDelayed(new Runnable() {
                 @Override
                 public void run() {
                     tryCommitPendingScan(ims, lastEditorInfo, true);
@@ -230,7 +244,7 @@ public final class GboardQrScannerRuntime {
         for (int i = 0; i < RETRY_DELAYS_MS.length; i++) {
             final long delay = RETRY_DELAYS_MS[i];
             final boolean allowExistingSession = delay >= 800L;
-            MAIN_HANDLER.postDelayed(new Runnable() {
+            getMainHandler().postDelayed(new Runnable() {
                 @Override
                 public void run() {
                     if (pendingScan.get() != current || current.committed.get()) {
@@ -243,7 +257,7 @@ public final class GboardQrScannerRuntime {
 
         // Safety net: copy to clipboard after 2s WITHOUT clearing pendingScan so tapping the
         // text box shortly afterward still auto-fills & submits automatically.
-        MAIN_HANDLER.postDelayed(new Runnable() {
+        getMainHandler().postDelayed(new Runnable() {
             @Override
             public void run() {
                 if (pendingScan.get() == current && !current.committed.get() && appContext != null) {
@@ -263,7 +277,7 @@ public final class GboardQrScannerRuntime {
         captureInputMethodService(context);
         final PendingScan scan = pendingScan.get();
         if (scan != null && !scan.committed.get() && !scan.isExpired(SystemClock.elapsedRealtime())) {
-            MAIN_HANDLER.postDelayed(new Runnable() {
+            getMainHandler().postDelayed(new Runnable() {
                 @Override
                 public void run() {
                     tryCommitPendingScan(imsRef.get(), lastEditorInfo, true);
@@ -330,7 +344,7 @@ public final class GboardQrScannerRuntime {
                         ? ims.getCurrentInputEditorInfo()
                         : fallbackEditorInfo;
                 // Delay Enter slightly so WebViews/WhatsApp/POS forms register the committed text first.
-                MAIN_HANDLER.postDelayed(new Runnable() {
+                getMainHandler().postDelayed(new Runnable() {
                     @Override
                     public void run() {
                         InputConnection activeIc = ims.getCurrentInputConnection();
@@ -543,7 +557,7 @@ public final class GboardQrScannerRuntime {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             task.run();
         } else {
-            MAIN_HANDLER.post(task);
+            getMainHandler().post(task);
         }
     }
 }
