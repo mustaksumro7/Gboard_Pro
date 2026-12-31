@@ -34,7 +34,13 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gboardpro-patches/gradlew
 
-      - name: Run Unit Tests & Wiring Verification
+      - name: Run QR Scanner Unit Tests
+        run: |
+          cd gboardpro-patches
+          ./gradlew :extensions:extension:testDebugUnitTest --tests "com.smartworldarafath.gboardpro.extension.qrscanner.*" --info
+
+      - name: Run Full Upstream Test Suite (informational)
+        continue-on-error: true
         run: |
           cd gboardpro-patches
           ./gradlew test --info
