@@ -64,6 +64,10 @@ public final class GboardSettingsText {
                 args);
     }
 
+    static String resolveStableTextForTesting(int resId, String languageTag, Object... args) {
+        return resolveStableText(resId, normalizeLanguageTag(languageTag), args);
+    }
+
     private static String resolveStableQuantity(Context context, int resId, int quantity) {
         return resolveStableQuantity(resId, resolveLanguageTag(context), quantity);
     }
