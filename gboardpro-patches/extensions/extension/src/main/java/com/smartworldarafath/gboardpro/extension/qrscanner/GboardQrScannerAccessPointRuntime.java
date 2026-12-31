@@ -35,6 +35,7 @@ public final class GboardQrScannerAccessPointRuntime {
     static final String ACCESS_POINT_ID = "gboard_pro_qr_scanner";
     static final String LABEL_SHORT = "QR Scan";
     private static final int MENU_HOLDER_ID_1883 = 0x7f0b2a6b;
+    private static final int MENU_HOLDER_ID_1841 = 0x7f0b2a4f;
     private static final int DEFAULT_MENU_HOLDER_ID_18610 = 0x7f0b2a2f;
 
     private static final String[][] ACCESS_POINT_TARGETS = new String[][]{
@@ -42,6 +43,12 @@ public final class GboardQrScannerAccessPointRuntime {
             {"pzl", "pzg", "pzw"}, // Gboard 18.6.10
             {"mmm", "mmh", "mmw"}, // Gboard 18.6.3
             {"mtr", "mtm", "mub"}, // Gboard 18.5.3
+            {"mng", "mnb", "mnq"}, // Gboard 18.4.1
+    };
+
+    private static final String[] WIDGET_MODES_ENUM_TARGETS = new String[]{
+            "mkn", // Gboard 18.4.1
+            "pwu", // Gboard 18.6.x+
     };
 
     private static volatile Icon cachedIcon;
@@ -139,17 +146,23 @@ public final class GboardQrScannerAccessPointRuntime {
             classes.builderIconField.set(builder, getOrCreateIcon());
         }
         classes.setExtra.invoke(builder, "highlighted", Boolean.FALSE);
-        try {
-            Class<?> pwuClass = Class.forName("pwu", false, appContext.getClassLoader());
-            Object[] constants = pwuClass.getEnumConstants();
-            if (constants != null && constants.length > 0) {
-                classes.setExtra.invoke(
-                        builder,
-                        "widget_modes",
-                        new HashSet<Object>(Arrays.asList(constants)));
+        for (String enumName : WIDGET_MODES_ENUM_TARGETS) {
+            try {
+                Class<?> enumClass = Class.forName(enumName, false, appContext.getClassLoader());
+                if (!enumClass.isEnum()) {
+                    continue;
+                }
+                Object[] constants = enumClass.getEnumConstants();
+                if (constants != null && constants.length > 0) {
+                    classes.setExtra.invoke(
+                            builder,
+                            "widget_modes",
+                            new HashSet<Object>(Arrays.asList(constants)));
+                    break;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "widget_modes lookup skipped for " + enumName, t);
             }
-        } catch (Throwable t) {
-            Log.w(TAG, "widget_modes setup failed", t);
         }
         classes.setOnClick.invoke(builder, new Runnable() {
             @Override
@@ -161,6 +174,12 @@ public final class GboardQrScannerAccessPointRuntime {
     }
 
     private static int resolveMenuHolderId(Context context, Class<?> definitionClass) {
+        if ("mng".equals(definitionClass.getName())) {
+            return MENU_HOLDER_ID_1841;
+        }
+        if ("mvd".equals(definitionClass.getName())) {
+            return MENU_HOLDER_ID_1883;
+        }
         try {
             int resolved = context.getResources().getIdentifier(
                     "access_points_menu", "id", context.getPackageName());
@@ -169,9 +188,7 @@ public final class GboardQrScannerAccessPointRuntime {
             }
         } catch (Throwable ignored) {
         }
-        return "mvd".equals(definitionClass.getName())
-                ? MENU_HOLDER_ID_1883
-                : DEFAULT_MENU_HOLDER_ID_18610;
+        return DEFAULT_MENU_HOLDER_ID_18610;
     }
 
     private static ResolvedClasses resolveClasses(ClassLoader classLoader) {

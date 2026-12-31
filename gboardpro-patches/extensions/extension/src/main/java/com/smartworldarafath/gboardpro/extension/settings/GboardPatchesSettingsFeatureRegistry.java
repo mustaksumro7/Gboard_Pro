@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.List;
 
 import com.smartworldarafath.gboardpro.extension.keyboard.GboardAiVoiceSettingsGroupFeature;
+import com.smartworldarafath.gboardpro.extension.qrscanner.GboardQrScannerSettingsFeature;
 
 public final class GboardPatchesSettingsFeatureRegistry {
     private static final String TAG = "GboardPro";
@@ -19,6 +20,7 @@ public final class GboardPatchesSettingsFeatureRegistry {
         List<GboardPatchesSettingsContract.Feature> features =
                 new ArrayList<GboardPatchesSettingsContract.Feature>();
         addIfAvailable(context, features, new GboardAiVoiceSettingsGroupFeature(context));
+        addIfAvailable(context, features, new GboardQrScannerSettingsFeature(context));
         return Collections.unmodifiableList(features);
     }
 
