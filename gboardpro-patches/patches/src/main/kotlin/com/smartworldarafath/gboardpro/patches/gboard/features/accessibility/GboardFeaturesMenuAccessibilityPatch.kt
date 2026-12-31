@@ -116,6 +116,51 @@ internal val gboardFeaturesMenuAccessibilityPatch = bytecodePatch(
                 RuntimeCallEmitter.invoke(imsShownCall, "p0 .. p0"),
             )
         }
+
+        val imsFinishCall = RuntimeCallId.QR_SCANNER_ON_IMS_FINISH_INPUT_VIEW
+        val imsFinishRef = RuntimeAbiCatalog.abi(imsFinishCall).reference
+        imsFinishInputViewTargets.forEach { target ->
+            val method = findMutableMethodOrNull(target) ?: return@forEach
+            val implementation = method.implementation ?: return@forEach
+            if (implementation.instructions.any { it.isMethodReference(imsFinishRef) }) {
+                return@forEach
+            }
+            method.addInstructions(
+                0,
+                RuntimeCallEmitter.invoke(imsFinishCall, "p0 .. p0"),
+            )
+        }
+
+        val imsHiddenCall = RuntimeCallId.QR_SCANNER_ON_IMS_WINDOW_HIDDEN
+        val imsHiddenRef = RuntimeAbiCatalog.abi(imsHiddenCall).reference
+        imsWindowHiddenTargets.forEach { target ->
+            val method = findMutableMethodOrNull(target) ?: return@forEach
+            val implementation = method.implementation ?: return@forEach
+            if (implementation.instructions.any { it.isMethodReference(imsHiddenRef) }) {
+                return@forEach
+            }
+            method.addInstructions(
+                0,
+                RuntimeCallEmitter.invoke(imsHiddenCall, "p0 .. p0"),
+            )
+        }
+
+        val topBarCall = RuntimeCallId.QR_SCANNER_ENSURE_TOP_BAR_BUTTON
+        val topBarRef = RuntimeAbiCatalog.abi(topBarCall).reference
+        accessPointsBarTargets.forEach { target ->
+            val method = findMutableMethodOrNull(target) ?: return@forEach
+            val implementation = method.implementation ?: return@forEach
+            val instructions = implementation.instructions
+            if (instructions.any { it.isMethodReference(topBarRef) }) {
+                return@forEach
+            }
+            val returnIndex = instructions.indexOfLast { it.opcode == Opcode.RETURN_VOID }
+            if (returnIndex == -1) return@forEach
+            method.addInstructions(
+                returnIndex,
+                RuntimeCallEmitter.invoke(topBarCall, "p0 .. p0"),
+            )
+        }
     }
 }
 
@@ -145,6 +190,51 @@ private val imsWindowShownTargets = listOf(
         classType = "Lcom/android/inputmethod/latin/LatinIME;",
         name = "onWindowShown",
         parameterTypes = emptyList(),
+        returnType = "V",
+    ),
+)
+
+private val imsFinishInputViewTargets = listOf(
+    GboardMethodTarget(
+        classType = "Lpbb;",
+        name = "onFinishInputView",
+        parameterTypes = listOf("Z"),
+        returnType = "V",
+    ),
+    GboardMethodTarget(
+        classType = "Lcom/android/inputmethod/latin/LatinIME;",
+        name = "onFinishInputView",
+        parameterTypes = listOf("Z"),
+        returnType = "V",
+    ),
+)
+
+private val imsWindowHiddenTargets = listOf(
+    GboardMethodTarget(
+        classType = "Lpbb;",
+        name = "onWindowHidden",
+        parameterTypes = emptyList(),
+        returnType = "V",
+    ),
+    GboardMethodTarget(
+        classType = "Lcom/android/inputmethod/latin/LatinIME;",
+        name = "onWindowHidden",
+        parameterTypes = emptyList(),
+        returnType = "V",
+    ),
+)
+
+private val accessPointsBarTargets = listOf(
+    GboardMethodTarget(
+        classType = "Lcom/google/android/libraries/inputmethod/accesspoint/widget/AccessPointsBar;",
+        name = "onFinishInflate",
+        parameterTypes = emptyList(),
+        returnType = "V",
+    ),
+    GboardMethodTarget(
+        classType = "Lcom/google/android/libraries/inputmethod/accesspoint/widget/AccessPointsBar;",
+        name = "onVisibilityChanged",
+        parameterTypes = listOf("Landroid/view/View;", "I"),
         returnType = "V",
     ),
 )

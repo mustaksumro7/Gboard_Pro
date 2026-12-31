@@ -6,19 +6,27 @@
  */
 package com.smartworldarafath.gboardpro.extension.qrscanner;
 
+import android.Manifest;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.inputmethodservice.InputMethodService;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import java.lang.ref.WeakReference;
@@ -132,12 +140,18 @@ public final class GboardQrScannerRuntime {
         scannerVisible.set(visible);
     }
 
+    private static final int ID_KEYBOARD_BASE_AREA = 0x7f0b05c3;
+    private static final int ID_KEYBOARD_HOLDER = 0x7f0b05e9;
+    private static volatile WeakReference<GboardQrInlineScannerView> activeInlineView =
+            new WeakReference<>(null);
+
     /**
      * Direct hook invoked from {@code InputMethodService.onStartInputView(EditorInfo, boolean)}.
      */
     public static void onImsStartInputView(InputMethodService ims, EditorInfo editorInfo) {
         if (ims != null) {
             imsRef = new WeakReference<>(ims);
+            GboardQrScannerAccessPointRuntime.ensureTopBarButtonFromIms(ims);
         }
         if (editorInfo != null) {
             lastEditorInfo = editorInfo;
@@ -161,6 +175,7 @@ public final class GboardQrScannerRuntime {
     public static void onImsWindowShown(InputMethodService ims) {
         if (ims != null) {
             imsRef = new WeakReference<>(ims);
+            GboardQrScannerAccessPointRuntime.ensureTopBarButtonFromIms(ims);
         }
         final PendingScan scan = pendingScan.get();
         if (scan != null && !scan.committed.get() && !scan.isExpired(SystemClock.elapsedRealtime())) {
@@ -170,6 +185,31 @@ public final class GboardQrScannerRuntime {
                     tryCommitPendingScan(ims, lastEditorInfo, true);
                 }
             }, POST_IMS_BIND_DELAY_MS);
+        }
+    }
+
+    /**
+     * Direct hook invoked from {@code InputMethodService.onFinishInputView(boolean)}.
+     */
+    public static void onImsFinishInputView(InputMethodService ims) {
+        dismissInlineScanner();
+    }
+
+    /**
+     * Direct hook invoked from {@code InputMethodService.onWindowHidden()}.
+     */
+    public static void onImsWindowHidden(InputMethodService ims) {
+        dismissInlineScanner();
+    }
+
+    public static void dismissInlineScanner() {
+        GboardQrInlineScannerView current = activeInlineView.get();
+        if (current != null) {
+            activeInlineView = new WeakReference<>(null);
+            try {
+                current.closeAndRemove();
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -195,13 +235,33 @@ public final class GboardQrScannerRuntime {
     }
 
     /**
-     * Launches the full-screen QR code scanner activity from the keyboard or settings.
+     * Opens the QR/Barcode scanner INLINE inside the keyboard area when CAMERA permission is
+     * already granted; otherwise falls back to {@link GboardQrScannerActivity} to request it.
+     */
+    public static void launchScanner(View anchorView) {
+        if (anchorView == null) {
+            return;
+        }
+        Context ctx = anchorView.getContext();
+        captureInputMethodService(ctx);
+        if (tryToggleInlineScanner(anchorView, ctx, imsRef.get())) {
+            return;
+        }
+        launchScanner(ctx);
+    }
+
+    /**
+     * Opens the inline keyboard scanner when possible, or falls back to the standalone Activity
+     * (used for first-time permission request or Settings "Test QR Scanner").
      */
     public static void launchScanner(Context context) {
         if (context == null) {
             return;
         }
         captureInputMethodService(context);
+        if (tryToggleInlineScanner(null, context, imsRef.get())) {
+            return;
+        }
         sessionWhenScannerLaunched.set(inputSessionCounter.get());
         Context launchContext = context.getApplicationContext();
         if (launchContext == null) {
@@ -215,6 +275,175 @@ public final class GboardQrScannerRuntime {
             Log.e(TAG, "Failed to launch GboardQrScannerActivity", t);
             showToast(launchContext, "Unable to open QR scanner");
         }
+    }
+
+    private static boolean tryToggleInlineScanner(
+            final View anchorView,
+            final Context context,
+            final InputMethodService ims) {
+        // Toggle off cleanly if already visible.
+        GboardQrInlineScannerView existing = activeInlineView.get();
+        if (existing != null && existing.isAttachedToWindow()) {
+            dismissInlineScanner();
+            return true;
+        }
+        if (context == null || !hasCameraPermission(context)) {
+            return false;
+        }
+        final FrameLayout host = findKeyboardOverlayHost(anchorView, ims);
+        if (host == null) {
+            return false;
+        }
+        View stale = host.findViewWithTag(GboardQrInlineScannerView.OVERLAY_TAG);
+        if (stale instanceof GboardQrInlineScannerView) {
+            ((GboardQrInlineScannerView) stale).closeAndRemove();
+            activeInlineView = new WeakReference<>(null);
+            return true;
+        }
+        final GboardQrInlineScannerView overlay = new GboardQrInlineScannerView(
+                host.getContext(),
+                ims,
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        activeInlineView = new WeakReference<>(null);
+                    }
+                });
+        activeInlineView = new WeakReference<>(overlay);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        host.addView(overlay, lp);
+        overlay.bringToFront();
+        Log.i(TAG, "Opened inline QR/Barcode scanner inside keyboard");
+        return true;
+    }
+
+    private static FrameLayout findKeyboardOverlayHost(View anchorView, InputMethodService ims) {
+        View root = null;
+        if (anchorView != null) {
+            root = anchorView.getRootView();
+        }
+        FrameLayout host = findHostInRoot(root);
+        if (host != null) {
+            return host;
+        }
+        if (ims != null) {
+            try {
+                Dialog dialog = ims.getWindow();
+                if (dialog != null) {
+                    Window w = dialog.getWindow();
+                    if (w != null) {
+                        host = findHostInRoot(w.getDecorView());
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return host;
+    }
+
+    private static FrameLayout findHostInRoot(View root) {
+        if (root == null) {
+            return null;
+        }
+        View base = root.findViewById(ID_KEYBOARD_BASE_AREA);
+        if (base instanceof FrameLayout) {
+            return (FrameLayout) base;
+        }
+        View holder = root.findViewById(ID_KEYBOARD_HOLDER);
+        if (holder != null && holder.getParent() != null && holder.getParent().getParent() instanceof FrameLayout) {
+            return (FrameLayout) holder.getParent().getParent();
+        }
+        return null;
+    }
+
+    private static boolean hasCameraPermission(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return true;
+        }
+        try {
+            return ctx.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Commits a scan directly into the LIVE {@link InputConnection} while the inline keyboard
+     * scanner is open (zero Activity transition, zero focus loss). Falls back to clipboard +
+     * pending retry queue if no InputConnection is currently bound.
+     */
+    static boolean commitScanDirectly(
+            final InputMethodService ims,
+            final Context context,
+            final String rawText) {
+        if (rawText == null || rawText.isEmpty()) {
+            return false;
+        }
+        final Context appContext = safeAppContext(context);
+        boolean autoEnter = GboardQrScannerSettings.isAutoEnterEnabled(appContext);
+        boolean copyToo = GboardQrScannerSettings.isCopyToClipboardEnabled(appContext);
+        if (copyToo && appContext != null) {
+            copyToClipboard(appContext, rawText);
+        }
+        InputMethodService liveIms = ims != null ? ims : imsRef.get();
+        if (liveIms != null) {
+            final InputConnection ic = liveIms.getCurrentInputConnection();
+            if (ic != null) {
+                boolean batched = false;
+                try {
+                    try {
+                        ic.beginBatchEdit();
+                        batched = true;
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        ic.finishComposingText();
+                    } catch (Throwable ignored) {
+                    }
+                    boolean ok = ic.commitText(rawText, 1);
+                    if (batched) {
+                        try {
+                            ic.endBatchEdit();
+                        } catch (Throwable ignored) {
+                        }
+                        batched = false;
+                    }
+                    if (ok) {
+                        if (autoEnter) {
+                            final EditorInfo info = liveIms.getCurrentInputEditorInfo() != null
+                                    ? liveIms.getCurrentInputEditorInfo()
+                                    : lastEditorInfo;
+                            getMainHandler().postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    InputConnection activeIc = liveIms.getCurrentInputConnection();
+                                    dispatchEnterOrEditorAction(
+                                            liveIms,
+                                            activeIc != null ? activeIc : ic,
+                                            info);
+                                }
+                            }, AUTO_ENTER_DELAY_MS);
+                        }
+                        return true;
+                    }
+                } catch (Throwable t) {
+                    if (batched) {
+                        try {
+                            ic.endBatchEdit();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    Log.w(TAG, "Direct inline commitText failed; falling back", t);
+                }
+            }
+        }
+        if (appContext != null) {
+            copyToClipboard(appContext, rawText);
+        }
+        onQrScanned(context, rawText);
+        return false;
     }
 
     /**

@@ -1,12 +1,14 @@
 /**
  * Gboard Pro - Gboard Enhancement Mod
  *
- * QR Code Scanner Extension
+ * QR Code Scanner Extension — One-Click Top Bar Button Injection
  * Licensed under the GNU General Public License v3.0 (GPLv3)
  */
 package com.smartworldarafath.gboardpro.extension.qrscanner;
 
+import android.app.Dialog;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -15,7 +17,7 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.content.res.ColorStateList;
+import android.inputmethodservice.InputMethodService;
 import android.os.Build;
 import android.util.Log;
 import android.util.TypedValue;
@@ -23,20 +25,22 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.Window;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 
 /**
- * Injects a native-styled "QR Scan" pill button directly into Gboard's features panel
- * ({@code AccessPointsPanelV2}, a {@link FrameLayout}) at the bottom-left opposite the
- * edit pencil icon, bypassing version-specific obfuscated access-point filtering.
+ * Injects a native-styled 1-click QR/Barcode icon button directly into Gboard's TOP toolbar row
+ * (next to {@code AccessPointsBar} in {@code res/mqk.xml}'s horizontal {@link LinearLayout}, or
+ * inside the header {@link FrameLayout} fallback), and removes the redundant bottom-left pill
+ * from {@code AccessPointsPanelV2}.
  */
 public final class GboardQrScannerAccessPointRuntime {
 
     private static final String TAG = "GboardProQR";
     static final String BUTTON_TAG = "gboard_pro_qr_panel_btn";
+    static final String TOP_BAR_BUTTON_TAG = "gboard_pro_qr_topbar_btn";
     private static final int ID_ACCESS_POINTS_PANEL_V2 = 0x7f0b0091;
 
     private static volatile Bitmap cachedIconDark;
@@ -45,10 +49,6 @@ public final class GboardQrScannerAccessPointRuntime {
     private GboardQrScannerAccessPointRuntime() {
     }
 
-    /**
-     * Kept for call-site compatibility when only a {@link Context} is available (e.g.
-     * {@code onStartInputView}); actual button injection happens via {@link #ensurePanelButton(View)}.
-     */
     public static void syncAccessPoint(Context context) {
         if (context == null) {
             return;
@@ -57,8 +57,74 @@ public final class GboardQrScannerAccessPointRuntime {
     }
 
     /**
-     * Finds {@code AccessPointsPanelV2} from any child/self view and inserts or updates the
-     * bottom-left "QR Scan" pill button cleanly without overlapping existing controls.
+     * Scans the active IME window for {@code AccessPointsBar} and ensures the 1-click top-bar
+     * QR/Barcode button is attached and styled cleanly.
+     */
+    public static void ensureTopBarButtonFromIms(final InputMethodService ims) {
+        if (ims == null) {
+            return;
+        }
+        try {
+            Dialog dialog = ims.getWindow();
+            if (dialog == null) {
+                return;
+            }
+            Window window = dialog.getWindow();
+            if (window == null) {
+                return;
+            }
+            final View decor = window.getDecorView();
+            if (decor == null) {
+                return;
+            }
+            View bar = findAccessPointsBar(decor);
+            if (bar != null) {
+                ensureTopBarButton(bar);
+            }
+            decor.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        View b = findAccessPointsBar(decor);
+                        if (b != null) {
+                            ensureTopBarButton(b);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, 120L);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Direct hook invoked from {@code AccessPointsBar.onFinishInflate()} and
+     * {@code AccessPointsBar.onVisibilityChanged(View, int)}.
+     */
+    public static void ensureTopBarButton(final View barView) {
+        if (barView == null) {
+            return;
+        }
+        GboardQrScannerRuntime.captureInputMethodService(barView.getContext());
+        try {
+            applyTopBarButton(barView);
+            barView.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        applyTopBarButton(barView);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            Log.e(TAG, "ensureTopBarButton failed", t);
+        }
+    }
+
+    /**
+     * Hides the redundant bottom-left pill inside {@code AccessPointsPanelV2} now that the
+     * 1-click button lives directly in the top bar (keeps fallback only if top bar not attached).
      */
     public static void ensurePanelButton(final View panelView) {
         if (panelView == null) {
@@ -66,32 +132,50 @@ public final class GboardQrScannerAccessPointRuntime {
         }
         GboardQrScannerRuntime.captureInputMethodService(panelView.getContext());
         try {
-            final FrameLayout panel = findPanelV2(panelView);
-            if (panel == null) {
-                return;
-            }
-            applyButtonToPanel(panel);
-            panel.post(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        applyButtonToPanel(panel);
-                    } catch (Throwable ignored) {
-                    }
+            View root = panelView.getRootView();
+            if (root != null) {
+                View bar = findAccessPointsBar(root);
+                if (bar != null) {
+                    ensureTopBarButton(bar);
                 }
-            });
-        } catch (Throwable t) {
-            Log.e(TAG, "ensurePanelButton failed", t);
+            }
+            FrameLayout panel = findPanelV2(panelView);
+            if (panel != null) {
+                View oldPill = panel.findViewWithTag(BUTTON_TAG);
+                if (oldPill != null) {
+                    oldPill.setVisibility(View.GONE);
+                }
+            }
+        } catch (Throwable ignored) {
         }
     }
 
-    private static void applyButtonToPanel(final FrameLayout panel) {
-        final Context ctx = panel.getContext();
+    private static void applyTopBarButton(View barView) {
+        Context ctx = barView.getContext();
         if (ctx == null) {
             return;
         }
+        ViewParent p1 = barView.getParent();
+        if (!(p1 instanceof ViewGroup)) {
+            return;
+        }
+        ViewGroup managedFrame = (ViewGroup) p1;
+        ViewParent p2 = managedFrame.getParent();
+
+        // Preferred path (res/mqk.xml): insert as a sibling inside the horizontal LinearLayout
+        // between [:::]/[X] and [Mic]. Android automatically gives the toolbar/candidates the
+        // exact remaining width (weight=1) so ZERO icons or suggestions ever overlap!
+        ViewGroup targetContainer;
+        boolean insideHorizontalLinear = false;
+        if (p2 instanceof LinearLayout && ((LinearLayout) p2).getOrientation() == LinearLayout.HORIZONTAL) {
+            targetContainer = (LinearLayout) p2;
+            insideHorizontalLinear = true;
+        } else {
+            targetContainer = managedFrame;
+        }
+
         boolean enabled = GboardQrScannerSettings.isEnabled(ctx);
-        View existing = panel.findViewWithTag(BUTTON_TAG);
+        View existing = targetContainer.findViewWithTag(TOP_BAR_BUTTON_TAG);
         if (!enabled) {
             if (existing != null) {
                 existing.setVisibility(View.GONE);
@@ -99,94 +183,103 @@ public final class GboardQrScannerAccessPointRuntime {
             return;
         }
         if (existing != null) {
-            styleButton(existing, ctx);
+            styleTopBarButton(existing, ctx);
             existing.setVisibility(View.VISIBLE);
-            existing.bringToFront();
+            if (!insideHorizontalLinear) {
+                existing.bringToFront();
+            }
             return;
         }
 
-        LinearLayout pill = new LinearLayout(ctx);
-        pill.setTag(BUTTON_TAG);
-        pill.setOrientation(LinearLayout.HORIZONTAL);
-        pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setClickable(true);
-        pill.setFocusable(true);
-        pill.setContentDescription("Scan QR Code");
-        pill.setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8));
+        FrameLayout btn = new FrameLayout(ctx);
+        btn.setTag(TOP_BAR_BUTTON_TAG);
+        btn.setClickable(true);
+        btn.setFocusable(false);
+        btn.setFocusableInTouchMode(false);
+        btn.setContentDescription("Scan QR or Barcode");
 
         ImageView icon = new ImageView(ctx);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(ctx, 18), dp(ctx, 18));
-        iconLp.rightMargin = dp(ctx, 6);
-        pill.addView(icon, iconLp);
+        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(
+                dp(ctx, 21),
+                dp(ctx, 21),
+                Gravity.CENTER);
+        btn.addView(icon, iconLp);
 
-        TextView label = new TextView(ctx);
-        label.setText("QR Scan");
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        label.setSingleLine(true);
-        pill.addView(label, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+        styleTopBarButton(btn, ctx);
 
-        styleButton(pill, ctx);
-
-        pill.setOnClickListener(new View.OnClickListener() {
+        btn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 GboardQrScannerRuntime.captureInputMethodService(v.getContext());
-                GboardQrScannerRuntime.launchScanner(v.getContext());
+                GboardQrScannerRuntime.launchScanner(v);
             }
         });
 
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(ctx, 36),
-                Gravity.BOTTOM | Gravity.START);
-        lp.leftMargin = dp(ctx, 16);
-        lp.bottomMargin = dp(ctx, 10);
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            pill.setElevation(dp(ctx, 2));
+        if (insideHorizontalLinear) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    dp(ctx, 40),
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    0f);
+            lp.gravity = Gravity.CENTER_VERTICAL;
+            // Index 0 puts the QR button right beside [:::]/[X] for instant 1-tap thumb access.
+            targetContainer.addView(btn, 0, lp);
+        } else {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    dp(ctx, 36),
+                    dp(ctx, 36),
+                    Gravity.END | Gravity.CENTER_VERTICAL);
+            lp.rightMargin = dp(ctx, 4);
+            targetContainer.addView(btn, lp);
+            btn.bringToFront();
         }
-
-        panel.addView(pill, lp);
-        pill.bringToFront();
-        Log.i(TAG, "Injected QR Scan pill button into AccessPointsPanelV2");
+        Log.i(TAG, "Injected 1-click QR icon into top bar (linear=" + insideHorizontalLinear + ")");
     }
 
-    private static void styleButton(View buttonView, Context ctx) {
-        if (!(buttonView instanceof LinearLayout)) {
+    private static void styleTopBarButton(View btnView, Context ctx) {
+        if (!(btnView instanceof FrameLayout)) {
             return;
         }
-        LinearLayout pill = (LinearLayout) buttonView;
+        FrameLayout btn = (FrameLayout) btnView;
         boolean dark = isNightMode(ctx);
-        int bgColor = dark ? 0xFF282D37 : 0xFFE3E8F1;
-        int strokeColor = dark ? 0x55A8C7FA : 0x551A73E8;
-        int fgColor = dark ? 0xFFE8EAED : 0xFF1F1F1F;
         int rippleColor = dark ? 0x33A8C7FA : 0x221A73E8;
+        int iconColor = dark ? 0xFFE8EAED : 0xFF3C4043;
 
-        GradientDrawable shape = new GradientDrawable();
-        shape.setCornerRadius(dp(ctx, 18));
-        shape.setColor(bgColor);
-        shape.setStroke(dp(ctx, 1), strokeColor);
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(Color.TRANSPARENT);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            pill.setBackground(new RippleDrawable(
-                    ColorStateList.valueOf(rippleColor), shape, null));
+            btn.setBackground(new RippleDrawable(
+                    ColorStateList.valueOf(rippleColor), circle, null));
         } else {
-            pill.setBackground(shape);
+            btn.setBackground(circle);
         }
 
-        if (pill.getChildCount() >= 2) {
-            View c0 = pill.getChildAt(0);
-            View c1 = pill.getChildAt(1);
-            if (c0 instanceof ImageView) {
-                ((ImageView) c0).setImageBitmap(getOrCreateIcon(dark ? Color.WHITE : 0xFF1F1F1F, dark));
-            }
-            if (c1 instanceof TextView) {
-                ((TextView) c1).setTextColor(fgColor);
+        if (btn.getChildCount() > 0 && btn.getChildAt(0) instanceof ImageView) {
+            ((ImageView) btn.getChildAt(0)).setImageBitmap(getOrCreateIcon(iconColor, dark));
+        }
+    }
+
+    private static View findAccessPointsBar(View root) {
+        if (root == null) {
+            return null;
+        }
+        String name = root.getClass().getName();
+        if (name.endsWith(".AccessPointsBar")) {
+            return root;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            int count = vg.getChildCount();
+            for (int i = 0; i < count; i++) {
+                View found = findAccessPointsBar(vg.getChildAt(i));
+                if (found != null) {
+                    return found;
+                }
             }
         }
+        return null;
     }
 
     private static FrameLayout findPanelV2(View view) {
@@ -219,8 +312,7 @@ public final class GboardQrScannerAccessPointRuntime {
         if (view.getId() == ID_ACCESS_POINTS_PANEL_V2) {
             return true;
         }
-        String name = view.getClass().getName();
-        return name.endsWith("AccessPointsPanelV2");
+        return view.getClass().getName().endsWith("AccessPointsPanelV2");
     }
 
     private static boolean isNightMode(Context ctx) {
