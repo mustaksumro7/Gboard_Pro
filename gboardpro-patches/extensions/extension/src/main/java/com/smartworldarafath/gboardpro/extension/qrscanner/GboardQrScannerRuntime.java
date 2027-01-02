@@ -45,6 +45,9 @@ public final class GboardQrScannerRuntime {
     static final long PENDING_SCAN_TTL_MS = 15_000L;
     private static final long POST_IMS_BIND_DELAY_MS = 110L;
     private static final long AUTO_ENTER_DELAY_MS = 100L;
+    private static final long HIDE_KEYBOARD_AFTER_COMMIT_DELAY_MS = 180L;
+    private static final long HIDE_KEYBOARD_AFTER_ENTER_DELAY_MS = 140L;
+    private static final long HIDE_KEYBOARD_RETRY_DELAY_MS = 220L;
     private static final long CLIPBOARD_BACKUP_DELAY_MS = 2_000L;
     private static final long[] RETRY_DELAYS_MS = new long[]{
             150L, 320L, 550L, 850L, 1_250L, 1_750L, 2_400L, 3_400L, 4_800L
@@ -405,8 +408,11 @@ public final class GboardQrScannerRuntime {
                                             liveIms,
                                             activeIc != null ? activeIc : ic,
                                             info);
+                                    scheduleHideKeyboard(liveIms, HIDE_KEYBOARD_AFTER_ENTER_DELAY_MS);
                                 }
                             }, AUTO_ENTER_DELAY_MS);
+                        } else {
+                            scheduleHideKeyboard(liveIms, HIDE_KEYBOARD_AFTER_COMMIT_DELAY_MS);
                         }
                         return true;
                     }
@@ -597,8 +603,11 @@ public final class GboardQrScannerRuntime {
                     public void run() {
                         InputConnection activeIc = ims.getCurrentInputConnection();
                         dispatchEnterOrEditorAction(ims, activeIc != null ? activeIc : ic, info);
+                        scheduleHideKeyboard(ims, HIDE_KEYBOARD_AFTER_ENTER_DELAY_MS);
                     }
                 }, AUTO_ENTER_DELAY_MS);
+            } else {
+                scheduleHideKeyboard(ims, HIDE_KEYBOARD_AFTER_COMMIT_DELAY_MS);
             }
             return true;
         } catch (Throwable t) {
@@ -611,6 +620,43 @@ public final class GboardQrScannerRuntime {
             scan.committed.set(false);
             Log.e(TAG, "Failed to commit scanned code", t);
             return false;
+        }
+    }
+
+    /**
+     * Dismisses the soft keyboard cleanly after a scan has been inserted (and submitted if
+     * auto-Enter is on) so the user can immediately view fetched results without pressing Back.
+     */
+    static void scheduleHideKeyboard(final InputMethodService ims, long delayMs) {
+        if (ims == null) {
+            return;
+        }
+        getMainHandler().postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                hideKeyboardNow(ims);
+                // One safety retry in case the host app re-asserted focus during search submission.
+                getMainHandler().postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            if (ims.isInputViewShown()) {
+                                hideKeyboardNow(ims);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }, HIDE_KEYBOARD_RETRY_DELAY_MS);
+            }
+        }, Math.max(0L, delayMs));
+    }
+
+    private static void hideKeyboardNow(InputMethodService ims) {
+        try {
+            ims.requestHideSelf(0);
+            Log.i(TAG, "Requested keyboard auto-hide after scan");
+        } catch (Throwable t) {
+            Log.w(TAG, "requestHideSelf failed", t);
         }
     }
 
